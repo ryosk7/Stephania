@@ -105,7 +105,7 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
       {(phase.kind === 'error' || scanError !== '') && <Notice tone="warning">{phase.kind === 'error' ? phase.message : scanError}</Notice>}
       {busy && <Footnote className="text-center">{phase.label}…</Footnote>}
       {phase.kind === 'error' && phase.replace ? (
-        <SecondaryButton title="I rewrote its card: set up again" accessibilityLabel={`Replace this phone's key for ${phase.replace.name} and set it up again`}
+        <SecondaryButton title="I reset it or rewrote its card: set up again" accessibilityLabel={`Replace this phone's key for ${phase.replace.name} and set it up again`}
           onPress={() => void setUp(phase.replace!, true)} />
       ) : device && (
         <PrimaryButton title="Set up" busy={busy} accessibilityLabel={`Set up ${device.name}`} onPress={() => void setUp(device)} />

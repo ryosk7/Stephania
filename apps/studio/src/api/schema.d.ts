@@ -405,6 +405,8 @@ export interface paths {
          *     reconcile from it on every (re)connect. Then: engine.connected,
          *     engine.unavailable, engine.restarted, stream.state_changed
          *     ({state, streaming_requested, native_worker_running, last_error}),
+         *     stream.resumed ({}; control re-issued stream.start after an engine
+         *     restart, docs/IPC.md), stream.resume_abandoned ({}; it gave up),
          *     program.changed ({scene_id, revision}), audio.levels (~4 Hz while
          *     streaming: {inputs:[{id,state,levels,muted,gain_db}], master}),
          *     audio.configured ({inputs}), scene.updated
@@ -412,7 +414,8 @@ export interface paths {
          *     maintenance.window_opened / maintenance.root_window_opened
          *     ({actor, expires_at, root}), maintenance.certificate_issued /
          *     maintenance.root_certificate_issued ({actor, serial, valid_before,
-         *     client_addr}), maintenance.window_closed ({actor}, when closed
+         *     client_addr}), maintenance.certificate_revoked ({actor, serial}),
+         *     maintenance.window_closed ({actor}, when closed
          *     through the API or by an account change), output.changed
          *     ({configured}; never the URL or key). Comment lines are
          *     keepalives (every 15 s). Slow consumers are disconnected. Unknown
@@ -1445,7 +1448,9 @@ export interface paths {
         put?: never;
         /**
          * Open a maintenance window with the code shown in Stephania Connect
-         * @description The 6-digit code (RFC 6238, 30 s) works once. One window at a time;
+         * @description The 6-digit code (RFC 6238, 30 s) works once. A root window needs
+         *     the separate root code Connect shows ("Root code"); the normal code
+         *     is refused for it (401 invalid_code). One window at a time;
          *     a window accepts certificate requests for 10 minutes (root: 5) and
          *     its sessions end after 60 minutes (root: 30). Opening it starts sshd
          *     on port 22, reachable from private addresses only. Loopback, IPv6
@@ -1493,7 +1498,10 @@ export interface paths {
                 default: components["responses"]["Error"];
             };
         };
-        /** Close the maintenance window (stops sshd, ending its sessions) */
+        /**
+         * Close the maintenance window (stops sshd, ending its sessions)
+         * @description Also revokes every certificate the window issued.
+         */
         delete: {
             parameters: {
                 query?: never;
@@ -1579,6 +1587,51 @@ export interface paths {
             };
         };
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/certificates/{serial}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one certificate of the open window
+         * @description Any admin may revoke a certificate the open window issued (serial
+         *     from GET /maintenance). Its serial is added to sshd's revocation
+         *     list at once, so it starts no new session; sessions it already
+         *     started end when the window closes. 404 certificate_not_found for
+         *     a serial the window did not issue, 409 window_closed without a
+         *     window. Published as maintenance.certificate_revoked.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    serial: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Revoked (also when it already was) */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -2070,6 +2123,12 @@ export interface components {
             sessions_end_at: number;
             /** @description Certificates can still be issued */
             accepting: boolean;
+            /** @description Certificates issued in this window, oldest first */
+            certificates?: {
+                serial: number;
+                valid_before: number;
+                revoked: boolean;
+            }[];
         };
         Error: {
             error: {
@@ -2083,7 +2142,7 @@ export interface components {
                  *     weak_password(422) user_exists(409) last_admin(409)
                  *     unknown_asset(422) invalid_asset(422) invalid_template(422) too_many_templates(409) asset_in_use(409) too_many_assets(409) unsupported_media_type(415) too_many_scenes(409)
                  *     invalid_code(401, maintenance) code_throttled(429) window_open(409) window_closed(409)
-                 *     not_window_opener(403) reserved_username(422 on create, 409 on maintenance) maintenance_failed(503) maintenance_unavailable(503) invalid_params(422, maintenance)
+                 *     not_window_opener(403) certificate_not_found(404, maintenance) reserved_username(422 on create, 409 on maintenance) maintenance_failed(503) maintenance_unavailable(503) invalid_params(422, maintenance)
                  *     invalid_output(422) storage_failed(503)
                  *     internal_error(500);
                  *     unrecognised engine codes are passed through with 502.

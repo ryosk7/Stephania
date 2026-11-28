@@ -39,6 +39,10 @@ class MaintenanceTest < Minitest::Test
           FakeEngine.error(req, "not_window_opener", "only the account that opened the window gets certificates for it")
         else FakeEngine.error(req, "window_closed", "no open maintenance window with that id")
         end
+      when "cert.revoke"
+        if p["serial"] == 3 then FakeEngine.ok(req, {"serial" => 3, "revoked" => true})
+        else FakeEngine.error(req, "certificate_not_found", "the open window issued no certificate with that serial")
+        end
       when "window.close" then FakeEngine.ok(req, {"closed" => p["opener"].nil? || p["opener"] == @opener})
       else FakeEngine.error(req, "invalid_params", "unknown method")
       end
@@ -194,6 +198,30 @@ class MaintenanceTest < Minitest::Test
     post "/api/v1/maintenance/certificate", JSON.generate(window_id: WINDOW["window_id"], public_key: "ssh-ed25519 AAAA laptop"), lan_env
     assert_equal 200, last_response.status, last_response.body
     assert_equal ["maintenance.certificate_issued", {actor: "owner", serial: 3, valid_before: 400, client_addr: "192.168.1.20"}], published.last
+  ensure
+    hub.singleton_class.send(:remove_method, :publish) if hub&.singleton_class&.method_defined?(:publish, false)
+  end
+
+  def test_any_admin_revokes_one_certificate_of_the_window
+    published = []
+    hub = Control.events
+    hub.define_singleton_method(:publish) { |event, data| published << [event, data] }
+    login_as("bob", "admin")
+    delete "/api/v1/maintenance/certificates/3"
+    assert_equal 204, last_response.status, last_response.body
+    assert_equal({"serial" => 3, "actor" => "bob"}, requests.last["params"])
+    assert_equal ["maintenance.certificate_revoked", {actor: "bob", serial: 3}], published.last
+    delete "/api/v1/maintenance/certificates/4"
+    assert_equal [404, "certificate_not_found"], [last_response.status, body.dig("error", "code")], last_response.body
+    requests
+    %w[0 -1 abc 99999999999999999999 3.5].each do |bad|
+      delete "/api/v1/maintenance/certificates/#{bad}"
+      assert_equal 422, last_response.status, bad
+    end
+    assert_empty requests, "malformed serials never reach the device"
+    login_as("olga", "operator")
+    delete "/api/v1/maintenance/certificates/3"
+    assert_equal 403, last_response.status
   ensure
     hub.singleton_class.send(:remove_method, :publish) if hub&.singleton_class&.method_defined?(:publish, false)
   end

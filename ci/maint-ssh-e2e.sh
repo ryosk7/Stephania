@@ -100,16 +100,22 @@ r = json.loads(s.recv(n, socket.MSG_WAITALL))
 print(json.dumps(r["result"] if r["ok"] else {"error": r["error"]["code"]}))
 PY
 }
-# TOTP code from the device's secret, at an offset in 30 s steps.
+# TOTP code from the device's secret, at an offset in 30 s steps;
+# rootcode: from the derived root secret, as Connect shows the root code.
 code() {
-  python3 -I - "$w/maint/state.json" "${1:-0}" <<'PY'
+  python3 -I - "$w/maint/state.json" "${1:-0}" "${2:-}" <<'PY'
 import hashlib, hmac, json, struct, sys, time
 secret = bytes.fromhex(json.load(open(sys.argv[1]))["otp_secret"])
+if sys.argv[3]:
+    secret = hmac.new(secret, b"stephania-maint-root-code-v1", hashlib.sha256).digest()[:20]
 mac = hmac.new(secret, struct.pack(">Q", int(time.time()) // 30 + int(sys.argv[2])), hashlib.sha1).digest()
 o = mac[19] & 15
 print("%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7fffffff) % 1000000))
 PY
 }
+rootcode() { code "${1:-0}" root; }
+# revoked_since <mark>: sshd logged a revoked key after line <mark>.
+revoked_since() { tail -n +$(($1 + 1)) "$w/sshd.log" | grep -qi revoked; }
 field() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("" if v is None else v)' "$1" "$2"; }
 
 # ssh_from <source address> <command…>: ssh to the device from that address
@@ -156,6 +162,26 @@ for _ in $(seq 50); do [ -f "$w/sshd.pid" ] && break; sleep 0.1; done
 
 r=$(rpc window.open "{\"actor\":\"bob\",\"client_addr\":\"$cli\",\"code\":\"$(code 1)\"}")
 [ "$(field "$r" error)" = window_open ] && ok "only one window at a time" || fail "second window: $r"
+
+# One certificate revoked inside the window: it starts no new session,
+# while another certificate of the same window still logs in.
+sign "$win" || fail "sign"
+cp "$w/id" "$w/id-rev"; cp "$w/id-cert.pub" "$w/id-rev-cert.pub"
+serial=$(ssh-keygen -L -f "$w/id-cert.pub" | sed -n 's/^ *Serial: //p')
+[ "$(ssh_from "$cli" echo maint-ok 2>>"$w/ssh.err")" = maint-ok ] || fail "certificate before revocation: $(cat "$w/ssh.err")"
+r=$(rpc cert.revoke "{\"serial\":$((serial + 1000)),\"actor\":\"bob\"}")
+[ "$(field "$r" error)" = certificate_not_found ] || fail "revoke unknown serial: $r"
+r=$(rpc cert.revoke "{\"serial\":$serial,\"actor\":\"bob\"}")
+[ "$(field "$r" revoked)" = True ] || fail "revoke: $r"
+cp "$w/id-rev" "$w/id"; cp "$w/id-rev-cert.pub" "$w/id-cert.pub"
+mark=$(wc -l <"$w/sshd.log")
+if ssh_from "$cli" echo maint-ok >/dev/null 2>>"$w/ssh.err"; then fail "a revoked certificate logged in"
+elif revoked_since "$mark"; then ok "a single certificate revoked in the window is refused (KRL)"
+else fail "revoked certificate refused, but not as revoked: $(tail -5 "$w/sshd.log")"; fi
+[ "$(login "$win")" = maint-ok ] && ok "other certificates of the window still log in" || fail "login after revoke: $(cat "$w/ssh.err")"
+rpc status '{}' | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["window"]["certificates"]; s=int(sys.argv[1]); assert any(x["serial"] == s and x["revoked"] for x in c) and any(not x["revoked"] for x in c), c' "$serial" \
+  && grep '"event":"maintenance.certificate_revoked"' "$w/maint.log" | grep -q "\"serial\":$serial[,}]" \
+  && ok "status and the audit log show the revoked certificate" || fail "revocation audit: $(rpc status '{}')"
 
 while read -r who from; do
   r=$(rpc cert.sign "{\"window_id\":\"$win\",\"actor\":\"$who\",\"public_key\":\"$(cat "$w/id.pub")\",\"client_addr\":\"$from\"}")
@@ -221,14 +247,17 @@ r=$(rpc window.open "{\"actor\":\"alice\",\"client_addr\":\"$cli\",\"code\":\"$c
 [ "$(field "$r" error)" = invalid_code ] && ok "a used code does not work twice" || fail "replay: $r"
 
 r=$(rpc window.open "{\"actor\":\"alice\",\"client_addr\":\"$cli\",\"code\":\"$(code 1)\",\"root\":true}")
+[ "$(field "$r" error)" = invalid_code ] && ok "a normal code does not open a root window" || fail "root window with the normal code: $r"
+r=$(rpc window.open "{\"actor\":\"alice\",\"client_addr\":\"$cli\",\"code\":\"$(rootcode 1)\",\"root\":true}")
 win=$(field "$r" window_id)
-[ "$(field "$r" user)" = root ] && ok "a root window is opened explicitly" || fail "root window: $r"
+[ "$(field "$r" user)" = root ] && ok "a root window is opened explicitly with the root code" || fail "root window: $r"
 for _ in $(seq 50); do [ -f "$w/sshd.pid" ] && break; sleep 0.1; done
 # The certificate from the previous window is still within its 5 minutes,
 # but revoked: it does not work in this one.
 cp "$kept" "$w/id"; cp "$kept-cert.pub" "$w/id-cert.pub"
+mark=$(wc -l <"$w/sshd.log")
 if ssh_from "$cli" echo maint-ok >/dev/null 2>>"$w/ssh.err"; then fail "a certificate from the previous window logged in"
-elif grep -qi "revoked" "$w/sshd.log"; then ok "a certificate from the previous window does not work in the next (KRL)"
+elif revoked_since "$mark"; then ok "a certificate from the previous window does not work in the next (KRL)"
 else fail "previous certificate refused, but not as revoked: $(tail -5 "$w/sshd.log")"; fi
 principal maint-root
 [ "$(login "$win")" = maint-ok ] && ok "root window certificate logs in where maint-root is allowed" || fail "root login: $(cat "$w/ssh.err")"

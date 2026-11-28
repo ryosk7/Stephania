@@ -32,8 +32,16 @@ Environment=STEPHANIA_CONTROL_TOKENS_FILE=/var/lib/stephania/tokens/tokens.json
 # Scene image assets shared with the engine (files are written 0640).
 Environment=STEPHANIA_ASSETS_DIR=/var/lib/stephania/assets
 ReadWritePaths=-/var/lib/stephania/assets
-StateDirectory=stephania/control
+# control-tmp is TMPDIR: request bodies Puma buffers (and any other
+# temporary file) go to the data partition, not the RAM-backed /tmp that
+# counts against MemoryMax. systemd creates it on every start; it is
+# emptied at boot and files older than an hour are removed by
+# systemd-tmpfiles-clean (stephania.tmpfiles.conf). config/puma.rb caps
+# what all requests buffer there at once.
+StateDirectory=stephania/control stephania/control-tmp
 StateDirectoryMode=0700
+Environment=TMPDIR=/var/lib/stephania/control-tmp
+Environment=STEPHANIA_CONTROL_BODY_BUFFER_BYTES=67108864
 ExecStart=/usr/bin/bundle exec puma -C config/puma.rb config.ru
 Restart=on-failure
 RestartSec=3

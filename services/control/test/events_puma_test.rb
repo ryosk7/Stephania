@@ -31,7 +31,8 @@ class EventsPumaTest < Minitest::Test
     File.write(tokens, JSON.generate(tokens: ISSUED.map { |t| {id: t[4, 4], sha256: OpenSSL::Digest::SHA256.hexdigest(t)} }))
     env = {"STEPHANIA_CONTROL_TOKEN" => TOKEN, "STEPHANIA_CONTROL_PORT" => @port.to_s, "STEPHANIA_CONTROL_TOKENS_FILE" => tokens,
            "STEPHANIA_ENGINE_SOCKET" => File.join(@dir, "none.sock"), "STEPHANIA_CONTROL_DB" => File.join(@dir, "c.db"),
-           "STEPHANIA_CONTROL_POLL_SECONDS" => "0.2", "RACK_ENV" => "production"}
+           "STEPHANIA_CONTROL_POLL_SECONDS" => "0.2", "RACK_ENV" => "production",
+           "STEPHANIA_CONTROL_BODY_BUFFER_BYTES" => (12 * 1024 * 1024).to_s, "TMPDIR" => @dir}
     @log = File.join(@dir, "puma.log")
     @pid = Process.spawn(env, "bundle", "exec", "puma", "-C", "config/puma.rb", "config.ru", chdir: ROOT, out: @log, err: @log)
     deadline = Time.now + 20
@@ -182,5 +183,33 @@ class EventsPumaTest < Minitest::Test
     assert_equal "200", request(:Get, "/api/v1/scenes").code
   ensure
     sock&.close
+  end
+
+  # Bodies buffered in Tempfiles share one budget (StephaniaBodyBudget,
+  # 12 MiB here): a second large upload is refused while the first is held
+  # open, and the budget is released when that connection goes away.
+  def test_buffered_bodies_share_a_budget
+    head = ->(length) { "POST /api/v1/auth/session HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: #{length}\r\n\r\n" }
+    held = TCPSocket.new("127.0.0.1", @port)
+    held.write(head.call(8 * 1024 * 1024) + ("x" * 200_000))
+    sleep 0.3
+    refused = TCPSocket.new("127.0.0.1", @port)
+    answer = begin
+      refused.write(head.call(8 * 1024 * 1024) + ("x" * 200_000))
+      refused.wait_readable(3) ? refused.readpartial(4096) : :still_reading
+    rescue SystemCallError, IOError
+      :closed # dropped (EOF or reset): refused as well
+    end
+    assert answer == :closed || (answer.is_a?(String) && answer.start_with?("HTTP/1.1 400")), "second upload was buffered: #{answer.inspect}"
+    held.close
+    sleep 0.3
+    # Released: a buffered body reaches the app again (its own 413).
+    body = "x" * 200_000
+    res = request(:Post, "/api/v1/auth/session", body)
+    assert_equal "413", res.code, res.body
+    assert_equal "body_too_large", JSON.parse(res.body).dig("error", "code")
+  ensure
+    held&.close
+    refused&.close
   end
 end

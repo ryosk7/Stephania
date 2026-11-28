@@ -7,6 +7,7 @@ export default meta;
 
 export const DeviceClock: StoryObj<typeof meta> = {};
 export const EndingSoon: StoryObj<typeof meta> = {args: {secondsLeft: 4, copied: true}};
+export const RootCode: StoryObj<typeof meta> = {args: {code: '730184', root: true}};
 export const PhoneClock: StoryObj<typeof meta> = {
   render: args => <View className="gap-4"><CodeCard {...args} source="phone" /></View>,
 };

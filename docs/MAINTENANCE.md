@@ -20,6 +20,8 @@ and changes it through `stephania-maint`'s broker socket (restart, reboot,
 update apply, window close), tested with the real OpenSSH session by
 `ci/maint-ssh-e2e.sh` and on the image by the QEMU smoke test.
 `ci/maint-ssh-e2e.sh` also checks the refusals: wrong and reused codes,
+the normal code for a root window, a single certificate revoked inside
+its window,
 loopback and device-own client addresses, certificates for another
 account or address than the window's opener, certificates used from
 another address, expired, not-yet-valid and revoked (earlier window)
@@ -114,12 +116,13 @@ Socket operations:
 |---|---|---|
 | `window.open` | `{actor, client_addr, code, root}` | `{window_id, expires_at, root}`; starts sshd |
 | `cert.sign` | `{window_id, public_key, actor, client_addr}` | `{certificate, valid_before, serial, host_ca, principal, user}` · `not_window_opener` unless `actor` and `client_addr` are the window's opener's |
+| `cert.revoke` | `{serial, actor}` | `{serial, revoked}`; lists one certificate of the open window in the KRL · `certificate_not_found` for a serial it did not issue · `window_closed` |
 | `window.close` | `{window_id?, actor, opener?}` | `{closed}`; stops sshd and ends its sessions. With `opener`, only a window that account opened |
-| `status` | `{}` | `{open, window, code_locked_until}` |
+| `status` | `{}` | `{open, window, code_locked_until}`; `window.certificates` lists the window's certificates (`serial`, `valid_before`, `revoked`) |
 | `otp.rotate` | `{}` | `{otp_secret}` (hex); closes any open window |
 
 Peers are told apart by uid: the control plane (`STEPHANIA_IPC_ALLOWED_UIDS`)
-may call the first four, the provisioning core
+may call the first five, the provisioning core
 (`STEPHANIA_MAINT_ENROLL_UIDS`, `stephania-provision` in group
 `stephania-maint`) only `otp.rotate`, which `management.enroll` calls to
 give each new Connect enrollment a fresh secret.
@@ -135,6 +138,14 @@ Rules enforced here, not in control:
   is among the last 32 used, instead of refusing every code until the
   clock catches up. Five wrong codes lock code entry for 60 s, doubling
   to 15 min, the same curve as Studio sign-in.
+- **Root code.** A root window needs the root code: the same TOTP over
+  a second secret, the first 20 bytes of HMAC-SHA-256(code secret,
+  `"stephania-maint-root-code-v1"`). Connect derives it from the secret it
+  already holds and shows it apart from the normal code; a normal code is
+  refused for a root window (and counts as a wrong code). The control plane
+  never sees the secret, so it cannot turn a normal code the owner typed
+  into a root window. Both codes share the used-step list, so a step used
+  by either works for neither again.
 - **Clients.** `client_addr` must be a private IPv4 or IPv6 (ULA) address
   or IPv4 link-local. Loopback and the device's own addresses (the PKI
   endpoint's) are refused, so a request relayed by a compromised control
@@ -166,6 +177,10 @@ Rules enforced here, not in control:
   authentication) revokes every user certificate serial issued before the
   current window. It is rewritten when a window opens, when it closes and
   when the service starts, so a certificate never works in a later window.
+  `cert.revoke` adds one serial of the open window to it at once (any
+  admin: one who does not recognise a certificate in the list). That
+  certificate starts no new session; sessions it already started keep
+  running until the window closes, which is how to end them.
 - **Audit.** Every request and result goes to the journal with actor,
   client address, window ID and certificate serial. Control publishes
   window and certificate events on `/api/v1/events` so the Studio can
@@ -237,7 +252,10 @@ principal `maint-root`; `/etc/stephania/ssh_principals/root` lists only
 that principal, so a `maint` certificate can never log in as root.
 
 - Requested with `stephctl ssh --root`; the window request carries
-  `root: true` and Connect is not involved beyond the normal code.
+  `root: true` and the **root code**, which Connect shows on the
+  Maintenance screen as "Root code", behind the same Face ID / passcode
+  unlock as the normal code and one more tap ("Show root code"). The
+  normal code does not open a root window (see Root code above).
 - Admin role required, as for `maint`. The window lasts 5 minutes to start
   sessions instead of 10, and sessions end after 30 minutes instead of 60.
 - Audited as its own event type (`maintenance.root_window_opened`,
@@ -256,15 +274,17 @@ a Studio session (cookie + CSRF) or an enrolled owner token.
 | Method and path | Body | Result |
 |---|---|---|
 | `GET /maintenance` | | `{open, window, code_locked_until}`; `window.window_id` only for the account that opened it |
-| `POST /maintenance/window` | `{code, root?}` | `201 {window_id, expires_at, sessions_end_at, root, user}` · `401 invalid_code` · `409 window_open` · `429 code_throttled` (`Retry-After`) |
+| `POST /maintenance/window` | `{code, root?}` | `201 {window_id, expires_at, sessions_end_at, root, user}` · `401 invalid_code` (also the normal code with `root`) · `409 window_open` · `429 code_throttled` (`Retry-After`) |
 | `POST /maintenance/certificate` | `{window_id, public_key}` | `{certificate, valid_before, serial, host_ca, principal, user, host, port}` (`user` is `maint` or `root`) · `403 not_window_opener` · `409 window_closed` |
+| `DELETE /maintenance/certificates/{serial}` | | `204` · `404 certificate_not_found` · `409 window_closed`; any admin |
 | `DELETE /maintenance/window` | | `204` |
 
 `503 maintenance_unavailable` when `stephania-maint` does not answer,
 `503 maintenance_failed` when sshd could not be started. Opening, closing
 and certificate issuance (`maintenance.certificate_issued`,
 `maintenance.root_certificate_issued`: actor, serial, valid_before,
-client_addr) are also published on `/api/v1/events`; the events carry no
+client_addr) and revocation (`maintenance.certificate_revoked`: actor,
+serial) are also published on `/api/v1/events`; the events carry no
 window ID.
 
 Control passes the account name (`owner` for an owner token) as `actor`
@@ -298,7 +318,10 @@ fingerprint before trusting it.
   app then asks to set the device up again. No QR code, no key shown to
   the user. A re-enroll rotates it.
 - **Codes.** The device screen links to a "Maintenance" screen: the current
-  6 digits, a countdown ring, tap to copy. Showing it requires Face ID or
+  6 digits, a countdown ring, tap to copy. "Show root code" adds the root
+  code (derived from the same secret, see Root code) in a separate,
+  warning-outlined card; phones enrolled before root codes existed show it
+  without a new enrollment. Showing it requires Face ID or
   Touch ID (the passcode on phones without biometrics), the secret is read
   only then, and leaving the app hides it and drops it from memory again. Phones set up before
   this get a prompt to set the device up again.
@@ -327,7 +350,9 @@ stephctl logout [<device>]         forget the session (keeps the CA pin)
 stephctl devices                   list known devices, session state
 stephctl ssh [<device>] [--root] [-- <command…>]   open a maintenance shell or run a command
 stephctl cp <src> <dst>            copy files (scp syntax; device:path)
-stephctl window [<device>] [--close]      show or close the current window
+stephctl window [<device>] [--close | --revoke <serial>]
+                                   show or close the current window (with its
+                                   certificates), or revoke one certificate
 stephctl forget <device>           remove the device, its pin and session
 ```
 
@@ -358,7 +383,8 @@ no secrets), per-OS equivalent on Windows.
 1. Use the saved session; if it has expired, run the login prompt again.
 2. If no window of the requested level is open (`GET /maintenance`),
    prompt `Code from Stephania Connect:` and `POST /maintenance/window`
-   (with `root: true` for `--root`; the prompt then says `root window`).
+   (with `root: true` for `--root`; the prompt then asks for the
+   `Root code from Stephania Connect:`).
 3. Generate a fresh Ed25519 key pair in memory. Write the private key, the
    certificate and a `known_hosts` file into a new 0700 temporary
    directory.
@@ -521,8 +547,11 @@ broker can read.
   its sessions, and revokes every certificate issued so far in the KRL
   (`revoked.krl`), so none of them works in a later window.
 - Disabling, deleting or changing the account that opened a window closes
-  it. There is no revocation of a single certificate inside a window:
-  closing the window is the way to end access.
+  it.
+- One certificate can be revoked inside a window
+  (`DELETE /maintenance/certificates/{serial}`, `stephctl window --revoke
+  <serial>`): it starts no new session. Sessions it already started end
+  when the window closes.
 - Factory reset (docs/AUTH.md) empties `/var/lib/stephania/maint` before
   stephania-maint starts: new CAs, new OTP secret, new host key, no KRL or
   window. It also deletes the Studio accounts and sessions and the device
@@ -535,9 +564,9 @@ broker can read.
 |---|---|
 | Stolen Studio password | Also needs the code from the owner's phone; another admin's open window gives it nothing (certificates go only to the opener, from the opener's address) |
 | Stolen phone | The code secret is released by the OS only after Face ID / Touch ID (in-app passcode prompt on phones without biometrics); still needs the Studio password |
-| Control plane compromised | Holds no CA key or OTP secret; can only relay a code the user types. Loopback and the device's own addresses get no certificate and loopback cannot reach port 22, so a relayed code does not give the device itself a shell. It can still turn a code typed for a `maint` window into a root window for the user's own address (see Open questions) |
+| Control plane compromised | Holds no CA key or OTP secret; can only relay a code the user types. Loopback and the device's own addresses get no certificate and loopback cannot reach port 22, so a relayed code does not give the device itself a shell. A normal code cannot be relayed as a root window: root needs the separate root code |
 | Code phishing | LAN only, pinned TLS in `stephctl`; codes are single-use and live 30–90 s |
-| Leaked certificate or key | Valid ≤ 5 min, bound to the client address, revoked when its window closes |
+| Leaked certificate or key | Valid ≤ 5 min, bound to the client address, revocable on its own in the window, revoked when its window closes |
 | LAN host holding pre-auth connections | `PerSourceMaxStartups 3`, `MaxStartups 10:30:60`, `LoginGraceTime 20` (many source addresses can still fill the global limit) |
 | Port scanning from outside | sshd not running outside a window; nftables drops non-private sources |
 | Host impersonation | Host certificate from the device's host CA; no TOFU prompt |
@@ -565,7 +594,7 @@ broker can read.
 - Window and certificate lifetimes (10 min / 5 min / 60 min) need a
   check against real maintenance work.
 - Name of the CLI (`stephctl` is a working name).
-- A separate code for root windows (for example HMAC of the secret with a
-  "root" label, shown by Connect only for a root request), so that a
-  compromised control plane cannot upgrade a `maint` code to root. Needs a
-  Connect change.
+- Ending the running sessions of a single revoked certificate (today they
+  end with the window).
+- A Studio page for the maintenance window and its certificates (today:
+  `stephctl window` and the `/api/v1/events` stream).

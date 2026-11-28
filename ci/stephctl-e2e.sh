@@ -157,6 +157,12 @@ echo 'a second admin account' | STEPHCTL_CONFIG_DIR=$w/bob ctl login "$dev:$port
 rc=0; STEPHCTL_CONFIG_DIR=$w/bob ctl ssh -- true 2>"$w/ctl.err" || rc=$?
 [ "$rc" != 0 ] && grep -q "opened by alice" "$w/ctl.err" && ! grep -q '"actor":"bob"' "$w/maint.log" \
   && ok "another admin cannot use the window alice opened" || fail "bob used alice's window: exit $rc $(cat "$w/ctl.err")"
+# Another admin may revoke one certificate of the window; the status lists it.
+serial=$(ctl window | sed -n 's/^  certificate \([0-9]*\): valid.*/\1/p' | head -1)
+[ -n "$serial" ] || fail "window lists no certificates: $(ctl window)"
+STEPHCTL_CONFIG_DIR=$w/bob ctl window --revoke "$serial" >/dev/null 2>"$w/ctl.err" && ctl window | grep -qx "  certificate $serial: revoked" \
+  && grep '"event":"maintenance.certificate_revoked"' "$w/maint.log" | grep -q '"actor":"bob"' \
+  && ok "window --revoke revokes one certificate; window shows it" || fail "revoke: $(cat "$w/ctl.err") $(ctl window)"
 ctl window --close >/dev/null 2>&1 && [ "$(window_open)" = False ] && ok "window --close closes it" || fail "window --close"
 
 rc=0; STEPHCTL_CODE=$used ctl ssh -- true 2>"$w/ctl.err" || rc=$?

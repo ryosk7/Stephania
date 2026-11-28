@@ -26,10 +26,13 @@ if (tls_port = ENV["STEPHANIA_CONTROL_TLS_PORT"]) && !tls_port.empty?
     cert: cert, key: key, verify_mode: "none", no_tlsv1: true, no_tlsv1_1: true
 end
 environment ENV.fetch("RACK_ENV", "production")
-# Puma buffers a request body (to a Tempfile past 112 KB, on the RAM-backed
-# /tmp) before the app sees it, so cap it here: 413 before reading, for any
+# Puma buffers a request body (to a Tempfile in Dir.tmpdir past 112 KB)
+# before the app sees it, so cap it here: 413 before reading, for any
 # Content-Length above the largest body a route accepts (AssetStore::MAX_BYTES,
 # image uploads). BodyLimit (lib/body_limit.rb) applies per-route limits.
+# On the device TMPDIR is /var/lib/stephania/control-tmp on the data
+# partition (systemd/stephania-control.service), not the RAM-backed /tmp,
+# and StephaniaBodyBudget below bounds what all connections buffer there.
 http_content_length_limit 8 * 1024 * 1024
 persistent_timeout 20
 # Event streams never finish on their own; without a bound, a graceful stop
@@ -52,3 +55,63 @@ module StephaniaChunkedBodyLimit
   end
 end
 Puma::Client.prepend(StephaniaChunkedBodyLimit) unless Puma::Client < StephaniaChunkedBodyLimit
+
+# Bodies Puma buffers in Tempfiles, across all connections, stay within a
+# budget (STEPHANIA_CONTROL_BODY_BUFFER_BYTES, default 64 MiB): each body
+# past Puma's in-memory size reserves its Content-Length (a chunked body,
+# and at most any body, reserves the content-length limit) when its
+# headers arrive, and releases it when the request is done. A body that
+# does not fit is refused at once (Puma answers 400 and closes the
+# connection), so parallel slow uploads cannot fill the data partition.
+# Covered by events_puma_test.rb.
+module StephaniaBodyBudget
+  LOCK = Mutex.new
+  @used = 0
+  @limit = Integer(ENV.fetch("STEPHANIA_CONTROL_BODY_BUFFER_BYTES", 64 * 1024 * 1024))
+  raise ArgumentError, "STEPHANIA_CONTROL_BODY_BUFFER_BYTES must be >= 8 MiB (one upload)" if @limit < 8 * 1024 * 1024
+
+  class << self
+    attr_reader :limit
+
+    def used = LOCK.synchronize { @used }
+
+    def reserve(bytes)
+      LOCK.synchronize do
+        next false if @used + bytes > @limit
+
+        @used += bytes
+        true
+      end
+    end
+
+    def release(bytes) = LOCK.synchronize { @used -= bytes }
+  end
+
+  def tempfile_close
+    super
+  ensure
+    if @stephania_reserved.to_i.positive?
+      StephaniaBodyBudget.release(@stephania_reserved)
+      @stephania_reserved = 0
+    end
+  end
+
+  private
+
+  def setup_body
+    result = super
+    if @tempfile && @stephania_reserved.to_i.zero?
+      # A Content-Length above the limit is answered 413 by Puma before any
+      # of its body is read; it reserves no more than the limit meanwhile.
+      limit = @http_content_length_limit || StephaniaBodyBudget.limit
+      bytes = @chunked_body ? limit : [@env[Puma::Const::CONTENT_LENGTH].to_i, limit].min
+      unless StephaniaBodyBudget.reserve(bytes)
+        tempfile_close
+        raise Puma::HttpParserError, "request bodies buffered by control exceed #{StephaniaBodyBudget.limit} bytes"
+      end
+      @stephania_reserved = bytes
+    end
+    result
+  end
+end
+Puma::Client.prepend(StephaniaBodyBudget) unless Puma::Client < StephaniaBodyBudget

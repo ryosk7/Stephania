@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {hotp, otpSecretBytes, shortFingerprint, totpCode, totpSecondsLeft} from './index';
+import {hotp, otpSecretBytes, rootCodeSecret, shortFingerprint, toHex, totpCode, totpSecondsLeft} from './index';
 
 const RFC_SECRET = new TextEncoder().encode('12345678901234567890');
 
@@ -16,6 +16,13 @@ describe('maintenance codes (RFC 6238 / 4226)', () => {
       expect(hotp(RFC_SECRET, Math.floor(t / 30), 8)).toBe(eight);
       expect(totpCode(RFC_SECRET, t)).toBe(String(eight % 1_000_000).padStart(6, '0'));
     }
+  });
+
+  it('derives the root code secret as stephania-maint does (src/totp.rs vector)', () => {
+    const root = rootCodeSecret(RFC_SECRET);
+    expect(toHex(root)).toBe('2eeb1fc34a0ae648630410f8621774132083328e');
+    expect([totpCode(root, 59), totpCode(root, 1111111109)]).toEqual(['154365', '191888']);
+    expect(totpCode(root, 59)).not.toBe(totpCode(RFC_SECRET, 59));
   });
 
   it('counts down within the step', () => {
