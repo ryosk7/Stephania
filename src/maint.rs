@@ -11,7 +11,8 @@
 //!   and its certificate, reissued for the current names on every window;
 //! - `revoked.krl` (sshd's `RevokedKeys`): every user certificate issued
 //!   before the current window, so a certificate never works in a later
-//!   window, and all of them once the window has closed.
+//!   window, all of them once the window has closed, and single
+//!   certificates of the open window revoked with `revoke`.
 //!
 //! Time is passed in (`now`, Unix seconds) so the rules are testable.
 use crate::sshcert::{self, CertSpec, Key, HOST_CERT, USER_CERT};
@@ -48,6 +49,8 @@ pub enum MaintError {
     WindowClosed,
     /// cert.sign from another account or address than the window's opener.
     NotOpener,
+    /// cert.revoke for a serial the open window did not issue.
+    UnknownCertificate,
     InvalidParams(String),
     Internal(String),
     /// steph asked for a unit outside its allowlist.
@@ -66,6 +69,7 @@ impl MaintError {
             Self::WindowOpen => "window_open",
             Self::WindowClosed => "window_closed",
             Self::NotOpener => "not_window_opener",
+            Self::UnknownCertificate => "certificate_not_found",
             Self::InvalidParams(_) => "invalid_params",
             Self::Internal(_) => "internal",
             Self::NotAllowed(_) => "not_allowed",
@@ -80,6 +84,7 @@ impl MaintError {
             Self::WindowOpen => "a maintenance window is already open".into(),
             Self::WindowClosed => "no open maintenance window with that id".into(),
             Self::NotOpener => "only the account that opened the window, from the same address, gets certificates for it".into(),
+            Self::UnknownCertificate => "the open window issued no certificate with that serial".into(),
             Self::InvalidParams(m) | Self::Internal(m) | Self::Failed(m) => m.clone(),
             Self::NotAllowed(u) => format!("steph cannot restart {u}"),
             Self::OnAir => "on air: this would interrupt the stream".into(),
@@ -112,6 +117,14 @@ impl Window {
             "accepting": now < self.expires_at,
         })
     }
+}
+
+/// A user certificate issued in the open window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Issued {
+    serial: u64,
+    valid_before: u64,
+    revoked: bool,
 }
 
 /// Persistent secrets and counters (`state.json`).
@@ -174,6 +187,9 @@ pub struct Maintenance {
     device_addrs: Vec<IpAddr>,
     /// Serials up to this were issued before the current window.
     revoked_through: u64,
+    /// User certificates of the open window (all revoked by the range
+    /// once it closes; `revoked` ones are listed in the KRL before that).
+    issued: Vec<Issued>,
     failures: u32,
     locked_until: u64,
     lock_seconds: u64,
@@ -194,7 +210,7 @@ impl Maintenance {
             Err(e) => return Err(format!("{}: {e}", state.display())),
         };
         let revoked_through = secrets.serial;
-        let m = Self { dir: dir.to_path_buf(), secrets, window: None, device_addrs: Vec::new(), revoked_through, failures: 0, locked_until: 0, lock_seconds: LOCK_FIRST, audit: Vec::new() };
+        let m = Self { dir: dir.to_path_buf(), secrets, window: None, device_addrs: Vec::new(), revoked_through, issued: Vec::new(), failures: 0, locked_until: 0, lock_seconds: LOCK_FIRST, audit: Vec::new() };
         m.save()?;
         // No window survives a restart, so no certificate issued so far may.
         m.write_revocations()?;
@@ -209,17 +225,20 @@ impl Maintenance {
         write_file(&self.dir.join("state.json"), self.secrets.to_json().to_string().as_bytes(), 0o600)
     }
 
-    /// Writes `revoked.krl` for every certificate up to `revoked_through`.
-    /// sshd reads it on every authentication.
+    /// Writes `revoked.krl` for every certificate up to `revoked_through`
+    /// and the single certificates revoked in the open window. sshd reads
+    /// it on every authentication.
     fn write_revocations(&self) -> Result<(), String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let krl = sshcert::revocation_list(&self.secrets.user_ca, Some((1, self.revoked_through)), self.revoked_through, now);
+        let single: Vec<u64> = self.issued.iter().filter(|c| c.revoked).map(|c| c.serial).collect();
+        let krl = sshcert::revocation_list(&self.secrets.user_ca, Some((1, self.revoked_through)), &single, self.revoked_through, now);
         write_file(&self.dir.join("revoked.krl"), &krl, 0o644)
     }
 
     /// Revokes everything issued so far (window opened or closed).
     fn revoke_all(&mut self) -> Result<(), String> {
         self.revoked_through = self.secrets.serial;
+        self.issued.clear();
         self.write_revocations()
     }
 
@@ -251,21 +270,30 @@ impl Maintenance {
     pub fn window(&self) -> Option<&Window> { self.window.as_ref() }
 
     pub fn status(&self, now: u64) -> Value {
+        let window = self.window.as_ref().map(|w| {
+            let mut v = w.to_json(now);
+            v["certificates"] = self.issued.iter()
+                .map(|c| json!({"serial": c.serial, "valid_before": c.valid_before, "revoked": c.revoked})).collect();
+            v
+        });
         json!({
             "open": self.window.is_some(),
-            "window": self.window.as_ref().map(|w| w.to_json(now)),
+            "window": window,
             "code_locked_until": (self.locked_until > now).then_some(self.locked_until),
         })
     }
 
     /// Checks the code and opens a window. The caller starts sshd after
-    /// writing the host certificate (`write_host_certificate`).
+    /// writing the host certificate (`write_host_certificate`). A root
+    /// window needs the root code (`totp::root_secret`), which the control
+    /// plane cannot derive from a normal code it relays.
     pub fn open_window(&mut self, actor: &str, client_addr: &str, code: &str, root: bool, now: u64) -> Result<Window, MaintError> {
         if !valid_actor(actor) { return Err(MaintError::InvalidParams("invalid actor".into())); }
         let client = self.client_addr(client_addr)?;
         if self.window.is_some() { return Err(MaintError::WindowOpen); }
         if now < self.locked_until { return Err(MaintError::Throttled { retry_after: self.locked_until - now }); }
-        let Some(step) = totp::verify(&self.secrets.otp_secret, code, now, &self.secrets.used_code_steps) else {
+        let secret = if root { totp::root_secret(&self.secrets.otp_secret) } else { self.secrets.otp_secret.clone() };
+        let Some(step) = totp::verify(&secret, code, now, &self.secrets.used_code_steps) else {
             self.failures += 1;
             self.audit("maintenance.code_rejected", json!({"actor": actor, "client_addr": client.to_string(), "root": root, "failures": self.failures}));
             if self.failures >= CODE_ATTEMPTS {
@@ -315,12 +343,32 @@ impl Maintenance {
             valid_after: now.saturating_sub(CERT_BACKDATE), valid_before,
             critical_options: &options, extensions: &["permit-pty"],
         }, &key_id).map_err(MaintError::Internal)?;
+        self.issued.push(Issued { serial, valid_before, revoked: false });
         self.audit(if window.root { "maintenance.root_certificate_issued" } else { "maintenance.certificate_issued" },
             json!({"actor": window.actor, "client_addr": client.to_string(), "window_id": window.id, "serial": serial, "valid_before": valid_before}));
         Ok(json!({
             "certificate": certificate, "valid_before": valid_before, "serial": serial,
             "principal": window.principal(), "user": window.user(), "host_ca": self.host_ca_line(),
         }))
+    }
+
+    /// Revokes one certificate of the open window: its serial goes into the
+    /// KRL at once, so it starts no new session. Sessions it already started
+    /// keep running until the window closes. Any account the control plane
+    /// allows may revoke (an admin who sees a certificate it does not trust).
+    pub fn revoke(&mut self, serial: u64, actor: &str) -> Result<Value, MaintError> {
+        if !valid_actor(actor) { return Err(MaintError::InvalidParams("invalid actor".into())); }
+        let Some(window) = self.window.clone() else { return Err(MaintError::WindowClosed) };
+        let Some(i) = self.issued.iter().position(|c| c.serial == serial) else { return Err(MaintError::UnknownCertificate) };
+        if !self.issued[i].revoked {
+            self.issued[i].revoked = true;
+            if let Err(e) = self.write_revocations() {
+                self.issued[i].revoked = false;
+                return Err(MaintError::Internal(e));
+            }
+            self.audit("maintenance.certificate_revoked", json!({"actor": actor, "window_id": window.id, "window_actor": window.actor, "serial": serial}));
+        }
+        Ok(json!({"serial": serial, "revoked": true}))
     }
 
     /// Writes a host certificate for `names` (host names and addresses).
@@ -440,6 +488,7 @@ mod tests {
     }
 
     fn code(m: &Maintenance, t: u64) -> String { format!("{:06}", totp::code(m.otp_secret(), t)) }
+    fn root_code(m: &Maintenance, t: u64) -> String { format!("{:06}", totp::code(&totp::root_secret(m.otp_secret()), t)) }
 
     fn ssh_key() -> String { Key::generate().unwrap().public_line("laptop") }
 
@@ -483,7 +532,11 @@ mod tests {
     fn root_windows_use_their_own_principal_and_shorter_limits() {
         let d = dir();
         let mut m = Maintenance::open(&d).unwrap();
-        let w = m.open_window("alice", "10.0.0.4", &code(&m, T), true, T).unwrap();
+        // The normal code does not open a root window: a control plane that
+        // relays it cannot turn it into root.
+        assert_eq!(m.open_window("alice", "10.0.0.4", &code(&m, T), true, T), Err(MaintError::InvalidCode));
+        assert!(m.audit.iter().any(|e| e.kind == "maintenance.code_rejected" && e.fields["root"] == true));
+        let w = m.open_window("alice", "10.0.0.4", &root_code(&m, T), true, T).unwrap();
         assert_eq!((w.expires_at, w.sessions_end_at, w.user()), (T + ROOT_WINDOW_SECONDS, T + ROOT_SESSION_SECONDS, "root"));
         let r = m.sign(&w.id, &ssh_key(), "alice", "10.0.0.4", T).unwrap();
         assert_eq!(sshcert::parse_certificate(r["certificate"].as_str().unwrap()).unwrap().principals, vec!["maint-root".to_string()]);
@@ -534,7 +587,7 @@ mod tests {
             assert!(matches!(m.open_window("alice", own, &code(&m, T), true, T), Err(MaintError::InvalidParams(_))), "{own}");
         }
         assert!(matches!(m.open_window("alice", "127.0.0.1", &code(&m, T), true, T), Err(MaintError::InvalidParams(_))));
-        let w = m.open_window("alice", "192.168.1.20", &code(&m, T), true, T).unwrap();
+        let w = m.open_window("alice", "192.168.1.20", &root_code(&m, T), true, T).unwrap();
         assert!(matches!(m.sign(&w.id, &ssh_key(), "alice", "127.0.0.1", T), Err(MaintError::InvalidParams(_))));
         assert!(matches!(m.sign(&w.id, &ssh_key(), "alice", "192.168.1.9", T), Err(MaintError::InvalidParams(_))));
         std::fs::remove_dir_all(&d).ok();
@@ -544,7 +597,7 @@ mod tests {
     fn only_the_opener_from_the_same_address_gets_certificates() {
         let d = dir();
         let mut m = Maintenance::open(&d).unwrap();
-        let w = m.open_window("alice", "192.168.1.20", &code(&m, T), true, T).unwrap();
+        let w = m.open_window("alice", "192.168.1.20", &root_code(&m, T), true, T).unwrap();
         assert_eq!(m.sign(&w.id, &ssh_key(), "bob", "192.168.1.30", T), Err(MaintError::NotOpener));
         assert_eq!(m.sign(&w.id, &ssh_key(), "bob", "192.168.1.20", T), Err(MaintError::NotOpener));
         assert_eq!(m.sign(&w.id, &ssh_key(), "alice", "192.168.1.30", T), Err(MaintError::NotOpener));
@@ -595,6 +648,34 @@ mod tests {
         drop(m);
         Maintenance::open(&d).unwrap();
         assert_eq!(revoked_range(&krl()), Some((1, serial_now)));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_single_certificate_is_revoked_inside_the_window() {
+        let d = dir();
+        let mut m = Maintenance::open(&d).unwrap();
+        assert_eq!(m.revoke(1, "bob"), Err(MaintError::WindowClosed));
+        let w = m.open_window("alice", "192.168.1.20", &code(&m, T), false, T).unwrap();
+        let first = m.sign(&w.id, &ssh_key(), "alice", "192.168.1.20", T).unwrap()["serial"].as_u64().unwrap();
+        let second = m.sign(&w.id, &ssh_key(), "alice", "192.168.1.20", T).unwrap()["serial"].as_u64().unwrap();
+        assert_eq!(m.revoke(second + 5, "bob"), Err(MaintError::UnknownCertificate));
+        // Another admin may revoke a certificate of alice's window.
+        assert_eq!(m.revoke(first, "bob").unwrap(), json!({"serial": first, "revoked": true}));
+        let listed = std::fs::read(d.join("revoked.krl")).unwrap();
+        // The KRL ends with the serial list subsection: 0x20, length 8, serial.
+        assert_eq!(&listed[listed.len() - 13..], [&[0x20, 0, 0, 0, 8][..], &first.to_be_bytes()].concat().as_slice());
+        let st = m.status(T);
+        assert_eq!(st["window"]["certificates"], json!([
+            {"serial": first, "valid_before": T + CERT_SECONDS, "revoked": true},
+            {"serial": second, "valid_before": T + CERT_SECONDS, "revoked": false}]));
+        assert!(m.audit.iter().any(|e| e.kind == "maintenance.certificate_revoked" && e.fields["serial"] == first
+            && e.fields["actor"] == "bob" && e.fields["window_actor"] == "alice"));
+        // Revoking again changes nothing and is not audited twice.
+        m.revoke(first, "bob").unwrap();
+        assert_eq!(m.audit.iter().filter(|e| e.kind == "maintenance.certificate_revoked").count(), 1);
+        m.close(Some(&w.id), "alice", "done").unwrap();
+        assert_eq!(m.status(T)["window"], Value::Null);
         std::fs::remove_dir_all(&d).ok();
     }
 

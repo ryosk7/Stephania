@@ -58,9 +58,11 @@ class MaintIntegrationTest < Minitest::Test
 
   def body = JSON.parse(last_response.body)
 
-  # RFC 6238 code from the device's secret, as Connect computes it.
-  def code(offset = 0)
+  # RFC 6238 code from the device's secret, as Connect computes it; with
+  # root, from the derived root secret (Connect's "Root code").
+  def code(offset = 0, root: false)
     secret = [JSON.parse(File.read(File.join(@dir, "maint", "state.json")))["otp_secret"]].pack("H*")
+    secret = OpenSSL::HMAC.digest("SHA256", secret, "stephania-maint-root-code-v1")[0, 20] if root
     mac = OpenSSL::HMAC.digest("SHA1", secret, [(Time.now.to_i / 30) + offset].pack("Q>"))
     o = mac.getbyte(19) & 15
     format("%06d", (mac[o, 4].unpack1("N") & 0x7fffffff) % 1_000_000)
@@ -98,6 +100,25 @@ class MaintIntegrationTest < Minitest::Test
     log = File.read(@log)
     assert_includes log, '"event":"maintenance.certificate_issued"'
     assert_includes log, '"actor":"owner"'
+  end
+
+  def test_root_windows_need_the_root_code_and_certificates_can_be_revoked
+    post "/api/v1/maintenance/window", JSON.generate(code: code, root: true)
+    assert_equal [401, "invalid_code"], [last_response.status, body.dig("error", "code")], "a normal code must not open a root window"
+    post "/api/v1/maintenance/window", JSON.generate(code: code(1, root: true), root: true)
+    assert_equal [201, "root"], [last_response.status, body["user"]], last_response.body
+    window = body
+    post "/api/v1/maintenance/certificate", JSON.generate(window_id: window["window_id"], public_key: ssh_public_key)
+    assert_equal 200, last_response.status, last_response.body
+    serial = body["serial"]
+    delete "/api/v1/maintenance/certificates/#{serial + 1}"
+    assert_equal [404, "certificate_not_found"], [last_response.status, body.dig("error", "code")]
+    delete "/api/v1/maintenance/certificates/#{serial}"
+    assert_equal 204, last_response.status, last_response.body
+    get "/api/v1/maintenance"
+    assert_equal [{"serial" => serial, "revoked" => true}], body.dig("window", "certificates").map { |c| c.slice("serial", "revoked") }
+    assert_includes File.read(@log), '"event":"maintenance.certificate_revoked"'
+    assert File.binread(File.join(@dir, "maint", "revoked.krl")).end_with?([0x20, 8, serial].pack("CNQ>"))
   end
 
   def test_loopback_and_the_device_itself_are_refused

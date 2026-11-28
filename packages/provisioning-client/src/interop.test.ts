@@ -7,7 +7,7 @@ import {connect, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {fragment, fromHex, otpSecretBytes, ProvisioningError, ProvisioningSession, toHex, totpCode, type BleTransport} from './index';
+import {fragment, fromHex, otpSecretBytes, ProvisioningError, ProvisioningSession, rootCodeSecret, toHex, totpCode, type BleTransport} from './index';
 
 const bin = process.env.STEPHANIA_PROVISION_BIN;
 // Optional: the real maintenance service, so enrollment rotates and delivers
@@ -151,6 +151,13 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
       const code = totpCode(otpSecretBytes(e.otpSecret!), Date.now() / 1000);
       const opened = await maintRpc(join(dir, 'm.sock'), 'window.open', {actor: 'connect', client_addr: '192.168.1.20', code});
       expect(opened).toMatchObject({ok: true, result: {user: 'maint'}});
+      // The root code shown next to it opens a root window; the normal code does not.
+      await maintRpc(join(dir, 'm.sock'), 'window.close', {actor: 'connect'});
+      const next = Date.now() / 1000 + 30;
+      const refused = await maintRpc(join(dir, 'm.sock'), 'window.open', {actor: 'connect', client_addr: '192.168.1.20', code: totpCode(otpSecretBytes(e.otpSecret!), next), root: true});
+      expect(refused).toMatchObject({ok: false, error: {code: 'invalid_code'}});
+      const root = await maintRpc(join(dir, 'm.sock'), 'window.open', {actor: 'connect', client_addr: '192.168.1.20', code: totpCode(rootCodeSecret(otpSecretBytes(e.otpSecret!)), next), root: true});
+      expect(root).toMatchObject({ok: true, result: {user: 'root'}});
     } else {
       expect(e.otpSecret).toBeUndefined();
     }

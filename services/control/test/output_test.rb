@@ -71,14 +71,15 @@ class OutputTest < Minitest::Test
 
   def test_stream_start_sends_the_stored_output_only_over_ipc
     as_owner
+    starts = -> { Array.new(@engine.requests.size) { @engine.requests.pop }.select { |r| r["method"] == "stream.start" } }
     post "/api/v1/stream/start"
     assert_equal 202, last_response.status, last_response.body
-    refute @engine.requests.pop.key?("params"), "nothing stored: the engine falls back to STEPHANIA_OUTPUT"
+    refute starts.call.last.key?("params"), "nothing stored: the engine falls back to STEPHANIA_OUTPUT"
     set_output
     post "/api/v1/stream/start"
     assert_equal 202, last_response.status, last_response.body
     refute_includes last_response.body, KEY
-    assert_equal({"output" => "#{URL}/#{KEY}"}, @engine.requests.pop["params"])
+    assert_equal({"output" => "#{URL}/#{KEY}"}, starts.call.last["params"])
   end
 
   def test_validation_errors_do_not_echo_the_key

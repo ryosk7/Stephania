@@ -18,6 +18,7 @@ require_relative "lib/accounts"
 require_relative "lib/asset_store"
 require_relative "lib/template_validator"
 require_relative "lib/output_store"
+require_relative "lib/stream_intent"
 require_relative "lib/body_limit"
 require_relative "lib/revocations"
 
@@ -88,6 +89,9 @@ class Control < Sinatra::Base
     attr_writer :throttle, :login_gate
     # Stream destination (OutputStore); see the /api/v1/output routes.
     attr_accessor :stream_output
+    # Whether the operator wants to be live (StreamIntent), for resuming
+    # after an engine restart.
+    attr_accessor :stream_intent
 
     def throttle = (@throttle ||= Accounts::Throttle.new)
     def login_gate = (@login_gate ||= Accounts::LoginGate.new)
@@ -104,6 +108,7 @@ class Control < Sinatra::Base
       Sequel::Migrator.run(database, MIGRATIONS)
       Revocations.configure(beside_db(path, "revocations.jsonl"))
       Revocations.replay(database)
+      self.stream_intent = StreamIntent.new(beside_db(path, "stream-intent.json"))
       self.db = database
       @engine_instance = nil
     end
@@ -143,9 +148,52 @@ class Control < Sinatra::Base
       events&.close_all
       self.events = EventHub.new
       self.poller = EventHub::EnginePoller.new(events, -> { Control.engine }, interval: interval,
-        on_connected: ->(_status) { Control.apply_audio })
+        on_connected: ->(status) { Control.engine_appeared(status) },
+        on_status: ->(status, polled_at) { Control.stream_intent&.ended_by?(status, polled_at) })
       levels&.stop
       self.levels = EventHub::LevelPoller.new(events, -> { Control.engine })
+    end
+
+    # An engine appeared or restarted: re-apply what it does not persist.
+    # Audio first, so a resumed stream starts with the stored mix.
+    def engine_appeared(status)
+      begin
+        apply_audio
+      rescue EngineClient::Unavailable, EngineClient::RemoteError => e
+        warn "control: audio not re-applied: #{e.class}: #{e.message}"
+      end
+      resume_stream(status)
+    end
+
+    # Restart reconciliation (docs/IPC.md): re-issues stream.start with the
+    # stored destination when the operator still wants to be live and a new
+    # engine instance came up idle (StreamIntent decides). Returns :resumed,
+    # :give_up or nil.
+    def resume_stream(status)
+      intent = stream_intent
+      return nil unless intent
+
+      case intent.resume_for(status)
+      when :give_up
+        warn "control: not resuming the stream (too many engine restarts, or the device rebooted)"
+        events&.publish("stream.resume_abandoned", {})
+        :give_up
+      when :resume
+        output = stream_output&.output_url
+        engine.call("stream.start", output && {output: output})
+        intent.resumed!(status["instance_id"])
+        warn "control: resumed the stream after an engine restart"
+        events&.publish("stream.resumed", {})
+        :resumed
+      end
+    rescue EngineClient::RemoteError => e
+      # The engine refused (e.g. no destination): the operator starts again.
+      intent.stopped!
+      warn "control: could not resume the stream: #{e.code}"
+      events&.publish("stream.resume_abandoned", {})
+      :give_up
+    rescue EngineClient::Unavailable
+      nil # retried when the engine appears again
     end
 
     # Pushes the stored audio configuration to the engine (which does not
@@ -255,7 +303,7 @@ class Control < Sinatra::Base
     # stephania-maint error code -> HTTP status. "internal" (e.g. sshd did
     # not start) is the device's fault, not the request's.
     MAINT_STATUS = {"invalid_code" => 401, "code_throttled" => 429, "window_open" => 409, "window_closed" => 409,
-                    "not_window_opener" => 403, "invalid_params" => 422, "internal" => 503}.freeze
+                    "not_window_opener" => 403, "certificate_not_found" => 404, "invalid_params" => 422, "internal" => 503}.freeze
 
     def maint_call(method, params)
       settings.maint.call(method, params, request_id: request_id)
@@ -692,6 +740,9 @@ class Control < Sinatra::Base
     sub = hub.subscribe(user_id: @principal&.dig(:user_id), session: @session&.dig(:token_sha256),
       principal: stream_principal, admin: @principal&.dig(:role) == "admin", check: stream_check)
     fail_with 429, "too_many_streams", "event stream limit reached (#{EventHub::MAX_CLIENTS} in total)" unless sub
+    # The poller runs from start-up, so it announced an absent engine before
+    # this stream existed: tell this stream too.
+    sub.queue.push(EventHub.frame("engine.unavailable", {})) if settings.poller.polled? && settings.poller.last.nil?
     reap_dead_peer
     headers "Content-Type" => "text/event-stream", "X-Accel-Buffering" => "no"
     halt 200, EventHub::Stream.new(hub, sub, snapshot)
@@ -705,7 +756,16 @@ class Control < Sinatra::Base
     # The stored destination travels only over the engine socket; without
     # one the engine falls back to STEPHANIA_OUTPUT (development).
     output = settings.stream_output.output_url
-    json_reply(engine_call("stream.start", output && {output: output}), 202)
+    result = engine_call("stream.start", output && {output: output})
+    # Remember that the operator wants to be live, and on which engine
+    # instance, so a restarted engine is put back on air (StreamIntent).
+    instance = begin
+      settings.engine.call("engine.status", nil, request_id: request_id)["instance_id"]
+    rescue EngineClient::Unavailable, EngineClient::RemoteError
+      nil
+    end
+    settings.stream_intent&.live!(instance)
+    json_reply(result, 202)
   end
 
   # --- Stream destination (docs/AUTH.md) -----------------------------------
@@ -745,6 +805,8 @@ class Control < Sinatra::Base
   end
 
   post "/api/v1/stream/stop" do
+    # The operator's stop holds even if the engine cannot be reached now.
+    settings.stream_intent&.stopped!
     json_reply(engine_call("stream.stop"))
   end
 
@@ -1143,6 +1205,8 @@ class Control < Sinatra::Base
     json_reply(status_reply)
   end
 
+  # A root window (`root: true`) needs the root code Connect shows apart
+  # from the normal one; stephania-maint checks which code it is.
   post "/api/v1/maintenance/window" do
     input = read_json
     unless input.is_a?(Hash) && (input.keys - %w[code root]).empty? && input["code"].is_a?(String) &&
@@ -1166,6 +1230,18 @@ class Control < Sinatra::Base
       {actor: maint_actor, serial: cert["serial"], valid_before: cert["valid_before"], client_addr: client_addr})
     json_reply(cert.slice("certificate", "valid_before", "serial", "host_ca", "principal", "user")
       .merge("host" => request.host, "port" => 22))
+  end
+
+  # Revokes one certificate of the open window (any admin, e.g. one that
+  # does not recognise it): stephania-maint lists its serial in the KRL, so
+  # it starts no new session. Sessions it started end with the window.
+  delete "/api/v1/maintenance/certificates/:serial" do
+    serial = params[:serial].match?(/\A[1-9][0-9]{0,18}\z/) ? Integer(params[:serial], 10) : nil
+    fail_with 422, "invalid_request", "serial must be a positive integer" unless serial
+    maint_call("cert.revoke", {serial: serial, actor: maint_actor})
+    settings.events.publish("maintenance.certificate_revoked", {actor: maint_actor, serial: serial})
+    status 204
+    ""
   end
 
   delete "/api/v1/maintenance/window" do
@@ -1208,6 +1284,9 @@ class Control < Sinatra::Base
   end
 
   not_found do
+    # A route's own 404 (fail_with) keeps its error code and message.
+    next if response.content_type.to_s.start_with?("application/json") && response.body.any?
+
     content_type :json
     JSON.generate(error: {code: "not_found", message: "no such route", request_id: request_id})
   end

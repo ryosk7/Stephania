@@ -3,6 +3,7 @@
 // SHA-1 is what the RFC and authenticator apps use; HMAC-SHA-1 is sound here.
 import {hmac} from '@noble/hashes/hmac';
 import {sha1} from '@noble/hashes/legacy';
+import {sha256} from '@noble/hashes/sha256';
 
 export const TOTP_STEP_SECONDS = 30;
 export const TOTP_DIGITS = 6;
@@ -22,6 +23,19 @@ export function hotp(secret: Uint8Array, counter: number, digits = TOTP_DIGITS):
 /** The 6-digit code (zero-padded) for a Unix time in seconds. */
 export function totpCode(secret: Uint8Array, unixSeconds: number): string {
   return String(hotp(secret, Math.floor(unixSeconds / TOTP_STEP_SECONDS))).padStart(TOTP_DIGITS, '0');
+}
+
+/** HMAC label of the root code secret (src/totp.rs `ROOT_LABEL`). */
+export const ROOT_CODE_LABEL = 'stephania-maint-root-code-v1';
+
+/**
+ * Secret of the root code (docs/MAINTENANCE.md, "Privileges"): the first 20
+ * bytes of HMAC-SHA-256(secret, ROOT_CODE_LABEL). A root window needs a code
+ * from this secret, shown apart from the normal code, so the device's control
+ * plane cannot turn a normal code it relays into root access.
+ */
+export function rootCodeSecret(secret: Uint8Array): Uint8Array {
+  return hmac(sha256, secret, new TextEncoder().encode(ROOT_CODE_LABEL)).slice(0, 20);
 }
 
 /** Seconds until the code for `unixSeconds` changes (1–30). */

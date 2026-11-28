@@ -38,7 +38,7 @@ const USAGE: &str = "usage:
   stephctl devices
   stephctl ssh [<device>] [--root] [--keep-window] [--code <code>] [-- <command…>]
   stephctl cp [--root] [--keep-window] [--code <code>] <src…> <dst>   (device:path, scp syntax)
-  stephctl window [<device>] [--close]
+  stephctl window [<device>] [--close | --revoke <serial>]
   stephctl forget <device>
 
 <device> is a name from 'stephctl devices', a <host>.local name or an address.
@@ -63,6 +63,7 @@ struct Opts {
     root: bool,
     keep_window: bool,
     close: bool,
+    revoke: Option<u64>,
     password_stdin: bool,
     code: Option<String>,
     username: Option<String>,
@@ -79,6 +80,8 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--root" => o.root = true,
             "--keep-window" => o.keep_window = true,
             "--close" => o.close = true,
+            "--revoke" => o.revoke = Some(value("--revoke")?.parse().ok().filter(|&s: &u64| s > 0)
+                .ok_or_else(|| Fail::general("--revoke needs a certificate serial (a positive number)"))?),
             "--password-stdin" => o.password_stdin = true,
             "--code" => o.code = Some(value("--code")?),
             "--username" => o.username = Some(value("--username")?),
@@ -109,7 +112,7 @@ fn run(args: &[String]) -> Result<ExitCode> {
         "devices" => devices().map(|_| ExitCode::SUCCESS),
         "ssh" => ssh(one(&o)?.as_deref(), &o),
         "cp" => cp(&o),
-        "window" => window(one(&o)?.as_deref(), o.close).map(|_| ExitCode::SUCCESS),
+        "window" => window(one(&o)?.as_deref(), o.close, o.revoke).map(|_| ExitCode::SUCCESS),
         "forget" => forget(one(&o)?.as_deref().ok_or_else(|| Fail::general("forget needs a device"))?).map(|_| ExitCode::SUCCESS),
         "-V" | "--version" | "version" => {
             println!("stephctl {}", env!("CARGO_PKG_VERSION"));
@@ -408,11 +411,21 @@ fn forget(target: &str) -> Result<()> {
     Ok(())
 }
 
-fn window(target: Option<&str>, close: bool) -> Result<()> {
+fn window(target: Option<&str>, close: bool, revoke: Option<u64>) -> Result<()> {
     let o = Opts::default();
     let mut device = known(target)?;
     let (client, _) = connect(&mut device)?;
     let mut s = session(&client, &device, &o)?;
+    if let Some(serial) = revoke {
+        let r = authed(&client, &device, &o, &mut s, "DELETE", &format!("/api/v1/maintenance/certificates/{serial}"), None)?;
+        return match (r.status, r.error_code()) {
+            (204, _) => { println!("Certificate {serial} revoked: it starts no new session (close the window to end running ones)."); Ok(()) }
+            (404, _) => Err(Fail::general(format!("the open window issued no certificate {serial}"))),
+            (409, _) => Err(Fail::general("no maintenance window is open")),
+            (403, _) => Err(Fail::not_admin()),
+            (st, code) => Err(Fail::general(format!("could not revoke certificate {serial} ({st}: {code})"))),
+        };
+    }
     if close {
         let r = authed(&client, &device, &o, &mut s, "DELETE", "/api/v1/maintenance/window", None)?;
         if r.status != 204 {
@@ -432,6 +445,11 @@ fn window(target: Option<&str>, close: bool) -> Result<()> {
             println!("{} window {} opened by {}; new sessions for {} s, sessions end in {} s.",
                 if w["root"] == json!(true) { "Root" } else { "Maintenance" },
                 w["window_id"].as_str().unwrap_or("?"), w["actor"].as_str().unwrap_or("?"), left("expires_at"), left("sessions_end_at"));
+            for c in w["certificates"].as_array().into_iter().flatten() {
+                let state = if c["revoked"] == json!(true) { "revoked".to_string() }
+                    else { format!("valid for {} s", c["valid_before"].as_u64().map(|t| t.saturating_sub(now())).unwrap_or(0)) };
+                println!("  certificate {}: {state}", c["serial"].as_u64().unwrap_or(0));
+            }
         }
     }
     Ok(())
@@ -531,7 +549,8 @@ fn open_window(client: &api::Client, device: &Device, o: &Opts, s: &mut Session)
             (Some(c), _) if attempt == 0 => c.clone(),
             (None, Some(c)) if attempt == 0 => c,
             (Some(_), _) | (None, Some(_)) => return Err(Fail(4, "code not accepted".into())),
-            _ => read_line(if o.root { "Code from Stephania Connect (root window): " } else { "Code from Stephania Connect: " })?,
+            // A root window needs the separate root code Connect shows.
+            _ => read_line(if o.root { "Root code from Stephania Connect: " } else { "Code from Stephania Connect: " })?,
         };
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
@@ -541,7 +560,7 @@ fn open_window(client: &api::Client, device: &Device, o: &Opts, s: &mut Session)
         let r = authed(client, device, o, s, "POST", "/api/v1/maintenance/window", Some(&json!({"code": code, "root": o.root})))?;
         match (r.status, r.error_code()) {
             (201, _) => return Ok(r.body["window_id"].as_str().unwrap_or_default().to_string()),
-            (401, _) => eprintln!("Code not accepted."),
+            (401, _) => eprintln!("{}", if o.root { "Code not accepted (a root window needs the Root code from Stephania Connect)." } else { "Code not accepted." }),
             (429, _) => return Err(Fail(4, format!("too many wrong codes, try again in {} s", r.retry_after.unwrap_or(60)))),
             (409, _) => return Err(Fail::general("another maintenance window was opened meanwhile; try again")),
             (503, code) => return Err(Fail::general(format!("the device could not open maintenance ({code})"))),
@@ -730,6 +749,16 @@ mod tests {
         assert!(o.root);
         assert_eq!(o.code.as_deref(), Some("123456"));
         assert_eq!(o.remote, ["steph", "status"]);
+    }
+
+    #[test]
+    fn revoke_takes_a_positive_serial() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse(&args(&["dev", "--revoke", "12"])).ok().unwrap().revoke, Some(12));
+        for bad in ["0", "-1", "x"] {
+            assert!(parse(&args(&["--revoke", bad])).is_err(), "{bad}");
+        }
+        assert!(parse(&args(&["--revoke"])).is_err());
     }
 
     #[test]

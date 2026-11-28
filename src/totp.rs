@@ -22,6 +22,18 @@ pub fn step(unix_seconds: u64) -> u64 { unix_seconds / STEP_SECONDS }
 /// The 6-digit code for a Unix time.
 pub fn code(secret: &[u8], unix_seconds: u64) -> u32 { hotp(secret, step(unix_seconds), DIGITS) }
 
+/// HMAC label of the root code secret (docs/MAINTENANCE.md, "Privileges").
+pub const ROOT_LABEL: &[u8] = b"stephania-maint-root-code-v1";
+
+/// The secret of the root code: the first 20 bytes of
+/// HMAC-SHA-256(secret, ROOT_LABEL). Root windows need a code from this
+/// secret, which Connect derives from the enrolled secret and shows apart
+/// from the normal code, so a relayed normal code cannot open a root window.
+pub fn root_secret(secret: &[u8]) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    hmac::sign(&key, ROOT_LABEL).as_ref()[..20].to_vec()
+}
+
 /// How many used steps the caller keeps (`verify`'s `used`).
 pub const USED_STEPS_KEPT: usize = 32;
 
@@ -70,6 +82,19 @@ mod tests {
             assert_eq!(code(RFC_SECRET, t), eight % 1_000_000, "t={t}");
         }
     }
+
+    #[test]
+    fn root_codes_come_from_a_derived_secret() {
+        // Vector shared with packages/provisioning-client (totp.test.ts).
+        let root = root_secret(RFC_SECRET);
+        assert_eq!(hex(&root), "2eeb1fc34a0ae648630410f8621774132083328e");
+        assert_eq!((code(&root, 59), code(&root, 1111111109)), (154365, 191888));
+        let t = 1_700_000_000;
+        let normal = format!("{:06}", code(RFC_SECRET, t));
+        assert_ne!(verify(&root, &normal, t, &[]), Some(step(t)), "a normal code is not a root code");
+    }
+
+    fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 
     #[test]
     fn rfc_4226_hotp_vectors() {

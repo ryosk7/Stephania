@@ -92,7 +92,7 @@ describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
     await expect(openDevice('dev-1', 'Stephania-0001')).rejects.toMatchObject({code: 'owner_key_exists'});
     expect(link.requests).not.toContain('pairing.claim');
     expect(await state.loadOwnerKey('dev-1')).toEqual(old);
-    // Explicit: "I rewrote its card".
+    // Explicit: "I reset it or rewrote its card".
     await openDevice('dev-1', 'Stephania-0001', {replaceOwnerKey: true});
     const key = await state.loadOwnerKey('dev-1');
     expect(key).not.toEqual(old);

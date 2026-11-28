@@ -114,7 +114,7 @@ The device has no display or other user-visible output during setup (HDMI is an 
 - **Wired first:** with an Ethernet cable connected the app skips Wi-Fi setup, so no Wi-Fi password is ever sent over Bluetooth. The app recommends this.
 - **Explicit confirmation:** before a Wi-Fi password is sent, the person must confirm that the named device is theirs, right there, and the only Stephania nearby. Open networks need no confirmation (nothing secret is sent).
 - **Look-alikes:** the setup sheet warns when more than one device advertises the same name.
-- **Known devices:** a device this phone already holds an owner key for that now reports `UNCLAIMED` (a rewritten card, or a device imitating it with a cloned address) is not claimed until the person explicitly confirms they rewrote the card; until then the existing key is kept.
+- **Known devices:** a device this phone already holds an owner key for that now reports `UNCLAIMED` (a factory reset, a rewritten card, or a device imitating it with a cloned address) is not claimed until the person explicitly confirms they reset the device or rewrote its card; until then the existing key is kept.
 - **Lost claim response:** the phone stores the derived key as pending before sending `pairing.claim`, uses it if the device turns out to be claimed, and promotes it once a sealed response opens under it.
 
 Residual risk: a person who picks an impostor and confirms anyway gives it the Wi-Fi password and enrolls it. Closing this needs a device-side output (for example a code on an attached screen, or a printed per-device key) and is an open item.

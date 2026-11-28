@@ -9,7 +9,10 @@
 //! docs/IPC.md framing). The control plane (`STEPHANIA_IPC_ALLOWED_UIDS`) may call
 //! `window.open {actor, client_addr, code, root?}` → window;
 //! `cert.sign {window_id, public_key, actor, client_addr}` → `{certificate, …}`
-//! (only for the window's opener, from the address it was opened from);
+//! (only for the window's opener, from the address it was opened from;
+//! `root` windows need the root code, docs/MAINTENANCE.md);
+//! `cert.revoke {serial, actor}` (one certificate of the open window, into
+//! the KRL at once);
 //! `window.close {window_id?, actor, opener?}` (with `opener`, only a
 //! window that account opened); `status {}`.
 //! The provisioning core (`STEPHANIA_MAINT_ENROLL_UIDS`) may call only
@@ -83,7 +86,7 @@ mod unix {
         ("pki", "stephania-pki.service", false),
     ];
 
-    const CONTROL_METHODS: [&str; 4] = ["status", "window.open", "cert.sign", "window.close"];
+    const CONTROL_METHODS: [&str; 5] = ["status", "window.open", "cert.sign", "cert.revoke", "window.close"];
     const ENROLL_METHODS: [&str; 1] = ["otp.rotate"];
     const MAX_CONNECTIONS: usize = 4;
 
@@ -291,6 +294,11 @@ mod unix {
             "cert.sign" => {
                 refresh_device_addrs(config, m);
                 m.sign(str_param(params, "window_id")?, str_param(params, "public_key")?, str_param(params, "actor")?, str_param(params, "client_addr")?, t)
+            }
+            "cert.revoke" => {
+                let serial = params.and_then(|p| p.get("serial")).and_then(Value::as_u64)
+                    .ok_or_else(|| MaintError::InvalidParams("serial must be a positive integer".into()))?;
+                m.revoke(serial, str_param(params, "actor")?)
             }
             "window.close" => {
                 let id = params.and_then(|p| p.get("window_id")).and_then(Value::as_str);

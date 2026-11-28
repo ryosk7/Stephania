@@ -29,17 +29,18 @@ export function CountdownRing({secondsLeft}: {secondsLeft: number}) {
   );
 }
 
-export function CodeCard({code, secondsLeft, source, copied, onCopy}: {
-  code: string; secondsLeft: number; source: ClockSource; copied?: boolean; onCopy?: () => void;
+/** `root`: the root code, outlined as a warning (it opens a root shell). */
+export function CodeCard({code, secondsLeft, source, copied, onCopy, root}: {
+  code: string; secondsLeft: number; source: ClockSource; copied?: boolean; onCopy?: () => void; root?: boolean;
 }) {
   const spoken = code.split('').join(' ');
   return (
-    <Card>
+    <Card outlined={root ? 'warning' : undefined}>
       <View className="flex-row items-center gap-2">
-        <Icon name="maintenance" size={16} color="secondary" />
-        <Overline>Maintenance code</Overline>
+        <Icon name="maintenance" size={16} color={root ? 'warning' : 'secondary'} />
+        <Overline>{root ? 'Root code' : 'Maintenance code'}</Overline>
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Code ${spoken}. Copy`} onPress={onCopy}
+      <Pressable accessibilityRole="button" accessibilityLabel={`${root ? 'Root code' : 'Code'} ${spoken}. Copy`} onPress={onCopy}
         className="flex-row items-center justify-between gap-3 active:opacity-70">
         <Text selectable className="font-mono text-text" style={{fontSize: 40, lineHeight: 48, letterSpacing: 4}}>
           {code.slice(0, 3)} {code.slice(3)}

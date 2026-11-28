@@ -169,9 +169,9 @@ pub fn sign_certificate(ca: &Key, public: &[u8; 32], spec: &CertSpec, comment: &
 
 /// An OpenSSH key revocation list (PROTOCOL.krl, sshd's `RevokedKeys`)
 /// revoking the certificates `ca` issued with serials in `revoked`
-/// (inclusive; `None` revokes nothing). `version` and `generated` are
-/// informational.
-pub fn revocation_list(ca: &Key, revoked: Option<(u64, u64)>, version: u64, generated: u64) -> Vec<u8> {
+/// (inclusive; `None` revokes no range) and those in `serials` (single
+/// certificates). `version` and `generated` are informational.
+pub fn revocation_list(ca: &Key, revoked: Option<(u64, u64)>, serials: &[u64], version: u64, generated: u64) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"SSHKRL\n\0");
     out.extend_from_slice(&1u32.to_be_bytes());
@@ -181,18 +181,28 @@ pub fn revocation_list(ca: &Key, revoked: Option<(u64, u64)>, version: u64, gene
     put_string(&mut out, b"");
     put_string(&mut out, b"stephania-maint");
     // OpenSSH refuses a range starting at 0; no certificate has serial 0.
-    if let Some((min, max)) = revoked.map(|(min, max)| (min.max(1), max)).filter(|(min, max)| min <= max) {
-        let mut section = Vec::new();
-        put_string(&mut section, &ca.public_blob());
-        put_string(&mut section, b"");
-        let mut range = Vec::new();
-        range.extend_from_slice(&min.to_be_bytes());
-        range.extend_from_slice(&max.to_be_bytes());
+    let range = revoked.map(|(min, max)| (min.max(1), max)).filter(|(min, max)| min <= max);
+    let mut list: Vec<u64> = serials.iter().copied().filter(|&s| s != 0 && range.is_none_or(|(min, max)| s < min || s > max)).collect();
+    list.sort_unstable();
+    list.dedup();
+    if range.is_none() && list.is_empty() { return out; }
+    let mut section = Vec::new();
+    put_string(&mut section, &ca.public_blob());
+    put_string(&mut section, b"");
+    if let Some((min, max)) = range {
+        let mut data = Vec::new();
+        data.extend_from_slice(&min.to_be_bytes());
+        data.extend_from_slice(&max.to_be_bytes());
         section.push(0x21); // KRL_SECTION_CERT_SERIAL_RANGE
-        put_string(&mut section, &range);
-        out.push(1); // KRL_SECTION_CERTIFICATES
-        put_string(&mut out, &section);
+        put_string(&mut section, &data);
     }
+    if !list.is_empty() {
+        let data: Vec<u8> = list.iter().flat_map(|s| s.to_be_bytes()).collect();
+        section.push(0x20); // KRL_SECTION_CERT_SERIAL_LIST
+        put_string(&mut section, &data);
+    }
+    out.push(1); // KRL_SECTION_CERTIFICATES
+    put_string(&mut out, &section);
     out
 }
 
@@ -427,13 +437,18 @@ mod tests {
             assert!(text.contains(": ok") || text.contains("REVOKED"), "{text}");
             text.contains("REVOKED")
         };
-        let list = revocation_list(&ca, Some((0, 5)), 2, 1_000);
+        let list = revocation_list(&ca, Some((0, 5)), &[], 2, 1_000);
         assert!(revoked(1, &list) && revoked(5, &list));
         assert!(!revoked(6, &list));
-        let empty = revocation_list(&ca, None, 3, 1_000);
+        let empty = revocation_list(&ca, None, &[], 3, 1_000);
         assert!(!revoked(1, &empty));
+        // Single certificates, alone and beside a range.
+        let single = revocation_list(&ca, None, &[9, 7], 4, 1_000);
+        assert!(revoked(7, &single) && revoked(9, &single) && !revoked(8, &single));
+        let both = revocation_list(&ca, Some((1, 5)), &[3, 8], 5, 1_000);
+        assert!(revoked(2, &both) && revoked(8, &both) && !revoked(6, &both) && !revoked(9, &both));
         // Another CA's list does not touch this CA's certificates.
-        assert!(!revoked(1, &revocation_list(&Key::generate().unwrap(), Some((1, 9)), 4, 1_000)));
+        assert!(!revoked(1, &revocation_list(&Key::generate().unwrap(), Some((1, 9)), &[1], 4, 1_000)));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

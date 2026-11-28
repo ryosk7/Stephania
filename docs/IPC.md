@@ -41,4 +41,11 @@ Unknown top-level properties are rejected.
 Cancellation, idempotency keys, `source.*`, `metrics.snapshot`, server-pushed events.
 
 ## Restart reconciliation
-The engine keeps no state across restarts; it always starts idle. The control service records the last seen `instance_id` and reports `engine_restarted: true` on `/api/v1/status` when it changes, so clients re-read state instead of assuming a stream is still running. Auto-resume after an engine crash is deliberately not implemented (§27: manual initial start; opt-in recovery policy later).
+The engine keeps no state across restarts; it always starts idle (it never stores the destination or the stream key). The control service records the last seen `instance_id` and reports `engine_restarted: true` on `/api/v1/status` when it changes, so clients re-read state instead of assuming a stream is still running.
+
+Desired streaming state lives in control, not in the engine (`services/control/lib/stream_intent.rb`). The operator's start is the opt-in to recovery (§27: manual initial start, persisted recovery): it covers engine restarts until the stream is stopped, and never a new boot.
+
+- `POST /api/v1/stream/start`, once the engine accepted `stream.start`, writes `stream-intent.json` (0600, beside `control.db` on `/data`, no secrets) with the engine's `instance_id`, the boot ID (`/proc/sys/kernel/random/boot_id`) and the time. `POST /api/v1/stream/stop` deletes it, even when the engine is unreachable.
+- Control polls `engine.status` from start-up (once a second). When a new engine instance appears (after a crash, an OOM kill or `steph restart engine --while-live`) and is not streaming, control re-applies the stored audio configuration and then sends `stream.start` with the stored destination, as the operator's start did. It publishes `stream.resumed` on `/api/v1/events`.
+- It does not resume: after a reboot or power cut (another boot ID: the first start of a boot stays manual, §27); when the engine instance the stream ran on reports `streaming_requested: false` (it stopped on its own after a final error such as a rejected key, or was stopped over its socket), which ends the intent; or after 3 resumes within 10 minutes (an engine that dies on every start). The last two and a refused `stream.start` drop the intent and publish `stream.resume_abandoned`; the operator starts again by hand.
+- The Program scene is not re-applied: a resumed stream starts with the engine's default composition until the next `scene.apply`.

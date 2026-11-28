@@ -162,13 +162,19 @@ class EventHub
   class EnginePoller
     attr_reader :last
 
+    # True once a poll has run (the poller starts with control).
+    def polled? = @polled
+
     # `on_connected` is called with the status whenever an engine appears or
     # restarts, so the control plane can re-apply state the engine does not
-    # persist (audio configuration).
-    def initialize(hub, engine_provider, interval: 1.0, on_connected: nil)
+    # persist (audio configuration, a stream the operator wants live).
+    # `on_status` is called with every status and the time (Time#to_f) it
+    # was requested at.
+    def initialize(hub, engine_provider, interval: 1.0, on_connected: nil, on_status: nil)
       @hub = hub
       @engine_provider = engine_provider
       @on_connected = on_connected
+      @on_status = on_status
       @interval = interval
       @last = nil
       @polled = false
@@ -201,6 +207,7 @@ class EventHub
 
     # One poll; public for tests.
     def tick
+      polled_at = Time.now.to_f
       status = begin
         @engine_provider.call.call("engine.status")
       rescue EngineClient::Unavailable, EngineClient::RemoteError
@@ -219,6 +226,11 @@ class EventHub
       # back as a new process is reported as restarted, not merely connected.
       seen = @instance_id
       @instance_id = status["instance_id"]
+      begin
+        @on_status&.call(status, polled_at)
+      rescue StandardError => e
+        warn "event poller: on_status: #{e.class}: #{e.message}"
+      end
       begin
         @on_connected&.call(status) if previous.nil? || seen != @instance_id
       rescue StandardError => e
