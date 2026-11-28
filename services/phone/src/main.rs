@@ -2,8 +2,9 @@
 //!
 //! - Control: Unix socket (`STEPHANIA_PHONE_SOCKET`, docs/IPC.md framing),
 //!   used only by the control plane, which relays the phone's SDP:
-//!   `session.offer {sdp, tracks:{<track id>: "rear"|"front"}, replace?}` →
-//!   `{sdp}` (non-trickle answer); `session.close`; `session.status`.
+//!   `session.offer {sdp, tracks:{<track id>: "rear"|"front"}, replace?,
+//!   owner?, expires_at_unix?}` → `{sdp}` (non-trickle answer);
+//!   `session.close {owner?}`; `session.status`.
 //! - Media: ICE host candidates on one UDP port (`STEPHANIA_PHONE_UDP_PORT`,
 //!   default 40100) on the device's private addresses, re-read for every
 //!   offer so a session follows Wi-Fi provisioning or a DHCP renumbering
@@ -14,6 +15,13 @@
 //!   from the engine, and losses seen here, become RTCP PLI.
 //! - Exactly one phone session (§12). A second offer is refused with
 //!   `busy` unless `replace:true`.
+//! - `owner` is the camera credential id that opens the session (absent:
+//!   an admin). The opener is kept here, not in the control plane, so it
+//!   survives control restarts: an offer with an `owner` is refused with
+//!   `forbidden` while a live session (any state but failed/closed;
+//!   "disconnected" is transient) belongs to someone else, replace or not,
+//!   and `session.close {owner}` ends only that owner's session. A session
+//!   with `expires_at_unix` (the credential's expiry) is closed at that time.
 //!
 //! This process holds no device secrets; it can crash or be restarted
 //! without affecting the engine.
@@ -64,10 +72,32 @@ struct Stats {
 struct Session {
     pc: Arc<dyn PeerConnection>,
     stats: Arc<Mutex<Stats>>,
+    /// Camera credential id that opened it; `None` for an admin.
+    owner: Option<String>,
+    /// Distinguishes sessions for the expiry timer.
+    serial: u64,
+}
+
+/// Whether an offer from `requester` (camera credential id, or `None` for
+/// an admin) may replace the current session, given its owner and state.
+fn may_take_over(requester: Option<&str>, owner: Option<&str>, state: &str, replace: bool) -> Result<(), (&'static str, String)> {
+    // ICE "disconnected" recovers on its own; only failed/closed are dead.
+    let alive = !matches!(state, "failed" | "closed");
+    if !alive { return Ok(()); }
+    if requester.is_some() && requester != owner {
+        return Err(("forbidden", "the phone session belongs to someone else".into()));
+    }
+    if !replace { return Err(("busy", "a phone session is active".into())); }
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 struct Shared {
     session: tokio::sync::Mutex<Option<Session>>,
+    serial: std::sync::atomic::AtomicU64,
     to_engine: mpsc::Sender<Vec<u8>>,
     keyframe_requests: broadcast::Sender<u8>,
 }
@@ -230,32 +260,68 @@ async fn new_session(shared: &Shared, offer_sdp: String, tracks: HashMap<String,
         pc.local_description().await.map(|d| d.sdp).ok_or_else(|| "no local description".to_string())
     }.await;
     match result {
-        Ok(sdp) => Ok((Session { pc, stats }, sdp)),
+        Ok(sdp) => Ok((Session { pc, stats, owner: None, serial: 0 }, sdp)),
         Err(e) => { let _ = pc.close().await; Err(e) }
     }
 }
 
-async fn handle(shared: &Shared, method: &str, params: &Map<String, Value>) -> Result<Value, (&'static str, String)> {
+fn owner_param(params: &Map<String, Value>) -> Result<Option<String>, (&'static str, String)> {
+    match params.get("owner") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(o)) if (1..=64).contains(&o.len()) => Ok(Some(o.clone())),
+        Some(_) => Err(("invalid_params", "owner must be a string of 1..64 bytes".into())),
+    }
+}
+
+/// Closes session `serial` at `expires_at_unix` unless it is gone by then.
+fn expire_at(shared: Arc<Shared>, serial: u64, expires_at_unix: u64) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(expires_at_unix.saturating_sub(unix_now()))).await;
+        let mut slot = shared.session.lock().await;
+        if slot.as_ref().is_some_and(|s| s.serial == serial) {
+            eprintln!("stephania-phone: session credential expired; closing");
+            if let Some(old) = slot.take() { let _ = old.pc.close().await; }
+        }
+    });
+}
+
+async fn handle(shared: &Arc<Shared>, method: &str, params: &Map<String, Value>) -> Result<Value, (&'static str, String)> {
     match method {
         "session.offer" => {
             let sdp = params.get("sdp").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 32 * 1024)
                 .ok_or(("invalid_params", "sdp required".to_string()))?;
             let tracks = parse_tracks(params.get("tracks")).map_err(|e| ("invalid_params", e.to_string()))?;
             let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
+            let owner = owner_param(params)?;
+            let expires = match params.get("expires_at_unix") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().ok_or(("invalid_params", "expires_at_unix must be an integer".to_string()))?),
+            };
+            if expires.is_some_and(|e| e <= unix_now()) { return Err(("forbidden", "the credential has expired".into())); }
             let mut slot = shared.session.lock().await;
             if let Some(existing) = slot.as_ref() {
                 let state = existing.stats.lock().unwrap().state.clone();
-                let alive = !matches!(state.as_str(), "failed" | "closed" | "disconnected");
-                if alive && !replace { return Err(("busy", "a phone session is active".into())); }
+                may_take_over(owner.as_deref(), existing.owner.as_deref(), &state, replace)?;
             }
             if let Some(old) = slot.take() { let _ = old.pc.close().await; }
-            let (session, answer) = new_session(shared, sdp.to_owned(), tracks).await.map_err(|e| ("invalid_offer", e))?;
+            let (mut session, answer) = new_session(shared, sdp.to_owned(), tracks).await.map_err(|e| ("invalid_offer", e))?;
+            session.owner = owner;
+            session.serial = shared.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if let Some(e) = expires { expire_at(Arc::clone(shared), session.serial, e); }
             *slot = Some(session);
             Ok(json!({"sdp": answer}))
         }
         "session.close" => {
-            if let Some(old) = shared.session.lock().await.take() { let _ = old.pc.close().await; }
-            Ok(json!({}))
+            let owner = owner_param(params)?;
+            let mut slot = shared.session.lock().await;
+            if let (Some(o), Some(existing)) = (owner.as_deref(), slot.as_ref()) {
+                if existing.owner.as_deref() != Some(o) {
+                    return Err(("forbidden", "the phone session belongs to someone else".into()));
+                }
+            }
+            let closed = slot.is_some();
+            if let Some(old) = slot.take() { let _ = old.pc.close().await; }
+            Ok(json!({"closed": closed}))
         }
         "session.status" => {
             let slot = shared.session.lock().await;
@@ -264,7 +330,8 @@ async fn handle(shared: &Shared, method: &str, params: &Map<String, Value>) -> R
                 Some(s) => {
                     let st = s.stats.lock().unwrap();
                     json!({"state": st.state, "access_units": st.access_units, "keyframe_requests": st.keyframe_requests,
-                           "dropped": st.dropped, "age_ms": st.since.map(|t| t.elapsed().as_millis() as u64)})
+                           "dropped": st.dropped, "age_ms": st.since.map(|t| t.elapsed().as_millis() as u64),
+                           "owner": if s.owner.is_some() { "camera" } else { "admin" }})
                 }
             })
         }
@@ -272,7 +339,7 @@ async fn handle(shared: &Shared, method: &str, params: &Map<String, Value>) -> R
     }
 }
 
-async fn serve_control(stream: &mut UnixStream, shared: &Shared) -> std::io::Result<()> {
+async fn serve_control(stream: &mut UnixStream, shared: &Arc<Shared>) -> std::io::Result<()> {
     loop {
         let mut len = [0u8; 4];
         if stream.read_exact(&mut len).await.is_err() { return Ok(()); }
@@ -358,7 +425,7 @@ async fn main() {
     let (to_engine, rx) = mpsc::channel(ENGINE_QUEUE);
     let (keyframe_requests, _) = broadcast::channel(16);
     tokio::spawn(engine_link(media, rx, keyframe_requests.clone()));
-    let shared = Arc::new(Shared { session: tokio::sync::Mutex::new(None), to_engine, keyframe_requests });
+    let shared = Arc::new(Shared { session: tokio::sync::Mutex::new(None), serial: std::sync::atomic::AtomicU64::new(0), to_engine, keyframe_requests });
     let _ = std::fs::remove_file(&socket);
     let listener = match UnixListener::bind(&socket) {
         Ok(l) => l,
@@ -389,5 +456,33 @@ mod tests {
                    vec!["192.168.1.20:40100"]);
         assert!(select_udp_addrs(None, vec![ip("8.8.8.8"), ip("fd00::1")], "40100").is_empty(), "public and IPv6 skipped");
         assert_eq!(select_udp_addrs(Some("10.0.0.5,"), vec![ip("192.168.1.20")], "5000"), vec!["10.0.0.5:5000"]);
+    }
+
+    #[test]
+    fn only_the_opener_or_an_admin_takes_over_a_live_session() {
+        for state in ["new", "connecting", "connected", "disconnected"] {
+            // Another camera: refused with or without replace ("disconnected" is transient).
+            assert_eq!(may_take_over(Some("b"), Some("a"), state, false).unwrap_err().0, "forbidden", "{state}");
+            assert_eq!(may_take_over(Some("b"), Some("a"), state, true).unwrap_err().0, "forbidden", "{state}");
+            // A camera never takes over an admin's session.
+            assert_eq!(may_take_over(Some("b"), None, state, true).unwrap_err().0, "forbidden", "{state}");
+            // The opener and admins need replace.
+            assert_eq!(may_take_over(Some("a"), Some("a"), state, false).unwrap_err().0, "busy");
+            assert!(may_take_over(Some("a"), Some("a"), state, true).is_ok());
+            assert_eq!(may_take_over(None, Some("a"), state, false).unwrap_err().0, "busy");
+            assert!(may_take_over(None, Some("a"), state, true).is_ok());
+        }
+        for state in ["failed", "closed"] {
+            assert!(may_take_over(Some("b"), Some("a"), state, false).is_ok(), "a dead session carries no media");
+        }
+    }
+
+    #[test]
+    fn owner_must_be_a_short_string() {
+        let p = |v: Value| v.as_object().unwrap().clone();
+        assert_eq!(owner_param(&p(json!({}))).unwrap(), None);
+        assert_eq!(owner_param(&p(json!({"owner": "0a1b2c3d"}))).unwrap().as_deref(), Some("0a1b2c3d"));
+        assert!(owner_param(&p(json!({"owner": ""}))).is_err());
+        assert!(owner_param(&p(json!({"owner": 5}))).is_err());
     }
 }

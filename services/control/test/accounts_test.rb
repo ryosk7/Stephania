@@ -281,6 +281,80 @@ class AccountsTest < Minitest::Test
     assert_equal 201, login("ivan", "another long secret").status
   end
 
+  # A rejected update trial restores the pre-update database
+  # (stephania-bootctl restore-data); the revocation journal next to it
+  # takes the same access away again (docs/UPDATE.md).
+  def test_restoring_an_old_database_does_not_bring_revoked_access_back
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "control.db")
+      Control.configure_storage(path)
+      ann = create_user("ann", "admin")
+      bob = create_user("bob", "operator")
+      create_user("cid", "operator")
+      create_user("zed", "admin")
+      login("bob")
+      bob_cookie = last_response.headers["Set-Cookie"][/stephania_session=([^;]+)/, 1]
+      login("cid")
+      cid_cookie = last_response.headers["Set-Cookie"][/stephania_session=([^;]+)/, 1]
+      cid_csrf = @csrf
+      as_owner
+      post "/api/v1/credentials/camera", JSON.generate(ttl_s: 3600, label: "cam")
+      camera = body
+      snapshot = File.join(dir, "snapshot.db")
+      Control.db.run("VACUUM INTO '#{snapshot}'") # what stephania-bootctl snapshot takes
+
+      # During the trial: revoke everything that was valid at snapshot time.
+      as_owner
+      patch "/api/v1/users/#{bob["id"]}", JSON.generate(disabled: true)
+      assert_equal 200, last_response.status, last_response.body
+      patch "/api/v1/users/#{ann["id"]}", JSON.generate(role: "operator", password: "a brand new secret")
+      assert_equal 200, last_response.status, last_response.body
+      delete "/api/v1/credentials/camera/#{camera["id"]}"
+      assert_equal 204, last_response.status
+      anonymous
+      set_cookie "stephania_session=#{cid_cookie}"
+      header "X-CSRF-Token", cid_csrf
+      delete "/api/v1/auth/session"
+      assert_equal 204, last_response.status
+      header "X-CSRF-Token", nil
+      as_owner
+      post "/api/v1/users", JSON.generate(username: "dan", password: PASSWORD, role: "admin")
+      dan = body
+      delete "/api/v1/users/#{dan["id"]}"
+      assert_equal 204, last_response.status
+      journal = File.join(dir, "revocations.jsonl")
+      assert_equal 5, File.readlines(journal).size
+
+      # Rejected trial: the snapshot comes back, then control starts again.
+      Control.db.disconnect
+      %w[-wal -shm].each { |x| FileUtils.rm_f(path + x) }
+      FileUtils.cp(snapshot, path)
+      File.open(journal, "a") { |f| f.write("{torn") } # power loss mid-write
+      Control.configure_storage(path)
+      db = Control.db
+      assert db[:users].where(username: "bob").get(:disabled), "a disabled user stays disabled"
+      ann_row = db[:users].where(username: "ann").first
+      assert_equal "operator", ann_row[:role], "a demotion stays"
+      assert Accounts.verify_password("a brand new secret", ann_row[:password_hash]), "the old password stays invalid"
+      assert_empty db[:camera_credentials].all, "a revoked camera credential stays revoked"
+      assert_nil db[:sessions].where(token_sha256: Accounts.digest(cid_cookie)).first, "an ended session stays ended"
+      assert_nil db[:sessions].where(token_sha256: Accounts.digest(bob_cookie)).first
+      assert_equal "cid", db[:users].where(username: "cid").get(:username), "unrelated accounts are untouched"
+
+      # Replay is idempotent and runs at every start.
+      Control.db.disconnect
+      Control.configure_storage(path)
+      assert_equal %w[ann bob cid zed], Control.db[:users].order(:username).select_map(:username)
+      assert_equal 201, login("ann", "a brand new secret").status, "sessions created after the change survive"
+      Control.db.disconnect
+      Control.configure_storage(path)
+      assert_equal 1, Control.db[:sessions].count
+      Control.db.disconnect
+    end
+  ensure
+    Control.configure_storage(":memory:")
+  end
+
   def test_bearer_owner_still_works_and_me_reports_owner
     as_owner
     get "/api/v1/auth/me"

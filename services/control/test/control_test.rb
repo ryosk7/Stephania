@@ -321,16 +321,42 @@ class CameraCredentialTest < Minitest::Test
 
   def app = Control
 
+  # Models stephania-phone's ownership rules (services/phone/src/main.rs).
+  # `on_offer` runs inside an offer, before the session exists.
+  class FakePhone
+    attr_accessor :state, :owner, :on_offer
+
+    def initialize
+      @state = "none"
+    end
+
+    def handle(req)
+      p = req["params"] || {}
+      case req["method"]
+      when "session.offer"
+        on_offer&.call
+        if @state != "none" && !%w[failed closed].include?(@state)
+          return FakeEngine.error(req, "forbidden") if p["owner"] && p["owner"] != @owner
+          return FakeEngine.error(req, "busy") unless p["replace"]
+        end
+        @state, @owner = "connected", p["owner"]
+        FakeEngine.ok(req, {"sdp" => "answer"})
+      when "session.close"
+        return FakeEngine.error(req, "forbidden") if p["owner"] && @state != "none" && p["owner"] != @owner
+
+        closed = @state != "none"
+        @state, @owner = "none", nil
+        FakeEngine.ok(req, {"closed" => closed})
+      else FakeEngine.ok(req, {"state" => @state})
+      end
+    end
+  end
+
   def setup
     Control.configure_storage(":memory:")
     Control.token = OWNER
-    Control.phone_session_owner = nil
-    @phone = FakeEngine.new do |req|
-      case req["method"]
-      when "session.offer" then FakeEngine.ok(req, {"sdp" => "answer"})
-      else FakeEngine.ok(req, {"state" => "none"})
-      end
-    end
+    @fake = FakePhone.new
+    @phone = FakeEngine.new { |req| @fake.handle(req) }
     Control.phone = EngineClient.new(socket_path: @phone.path)
     @engine = FakeEngine.new { |req| FakeEngine.ok(req, {"state" => "idle"}) }
     Control.engine = EngineClient.new(socket_path: @engine.path)
@@ -398,17 +424,60 @@ class CameraCredentialTest < Minitest::Test
     cred = issue
     as cred["token"]
     offer
-    assert_equal cred["id"], Control.phone_session_owner
+    assert_equal cred["id"], @fake.owner, "stephania-phone keeps the opener"
     as OWNER
     delete "/api/v1/credentials/camera/#{cred["id"]}"
     assert_equal 204, last_response.status
-    assert_nil Control.phone_session_owner
-    closes = []
-    closes << @phone.requests.pop until @phone.requests.empty?
-    assert_includes closes.map { |r| r["method"] }, "session.close", "revoking ends that camera's session"
+    assert_equal "none", @fake.state, "revoking ends that camera's session"
     as cred["token"]
     get "/api/v1/cameras/session"
     assert_equal 401, last_response.status
+  end
+
+  def test_the_offer_carries_owner_and_expiry_so_sessions_end_with_the_credential
+    cred = issue(ttl: 600)
+    as cred["token"]
+    offer
+    req = nil
+    req = @phone.requests.pop until req && req["method"] == "session.offer"
+    assert_equal cred["id"], req.dig("params", "owner")
+    assert_equal cred["expires_at_unix"], req.dig("params", "expires_at_unix")
+    as OWNER
+    offer(replace: true)
+    req = nil
+    req = @phone.requests.pop until req && req["method"] == "session.offer"
+    refute req["params"].key?("owner"), "an admin's session has no camera owner"
+  end
+
+  def test_revocation_works_after_a_control_restart
+    cred = issue
+    as cred["token"]
+    offer
+    Control.configure_storage(":memory:") # a new control process: nothing is kept in memory
+    Control.db[:camera_credentials].insert(id: cred["id"], token_sha256: OpenSSL::Digest::SHA256.hexdigest(cred["token"]),
+      label: "x", created_at_unix: 0, expires_at_unix: Time.now.to_i + 600)
+    as OWNER
+    delete "/api/v1/credentials/camera/#{cred["id"]}"
+    assert_equal 204, last_response.status
+    assert_equal "none", @fake.state
+  end
+
+  def test_revocation_during_an_in_flight_offer_ends_the_new_session
+    cred = issue
+    # The revoke runs while the offer is inside stephania-phone, before the
+    # session it creates exists (so the revoke's close finds nothing).
+    @fake.on_offer = -> { Control.db[:camera_credentials].where(id: cred["id"]).delete }
+    as cred["token"]
+    offer
+    assert_equal 401, last_response.status
+    assert_equal "none", @fake.state, "the session of a revoked credential is closed"
+    @fake.on_offer = nil
+    # A repeated revoke still closes a session of that credential.
+    @fake.state, @fake.owner = "connected", cred["id"]
+    as OWNER
+    delete "/api/v1/credentials/camera/#{cred["id"]}"
+    assert_equal 404, last_response.status
+    assert_equal "none", @fake.state
   end
 
   def test_a_camera_cannot_take_over_or_end_another_session
@@ -418,12 +487,28 @@ class CameraCredentialTest < Minitest::Test
     as second["token"]
     offer(replace: true)
     assert_equal 403, last_response.status
+    assert_equal "forbidden_role", body.dig("error", "code")
     delete "/api/v1/cameras/session"
     assert_equal 403, last_response.status
     as first["token"]
     delete "/api/v1/cameras/session"
     assert_equal 403, last_response.status
     as OWNER
+    delete "/api/v1/cameras/session"
+    assert_equal 204, last_response.status
+
+    # Without replace either, also while the session is only disconnected.
+    as first["token"]
+    offer
+    assert_equal 200, last_response.status
+    @fake.state = "disconnected"
+    as second["token"]
+    offer
+    assert_equal 403, last_response.status
+    assert_equal first["id"], @fake.owner
+    as first["token"]
+    offer(replace: true)
+    assert_equal 200, last_response.status, "the opener reconnects"
     delete "/api/v1/cameras/session"
     assert_equal 204, last_response.status
   end

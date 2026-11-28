@@ -36,6 +36,16 @@ describe('api client', () => {
     expect(e.code).toBe('http_502');
     await expect(createClient(() => ({token: 't'}), respond(204)).deleteScene('lt', 1)).resolves.toBeUndefined();
   });
+  it('lists and revokes enrolled tokens', async () => {
+    const seen: {url: string; method?: string}[] = [];
+    const c = createClient(() => ({token: 't'}), async (url, init) => { seen.push({url, method: init?.method}); return (url.endsWith('true') ? respond(200, {revoked: 2}) : respond(204))(); });
+    await c.revokeLanToken('0a1b2c3d');
+    await expect(c.revokeAllLanTokens(true)).resolves.toEqual({revoked: 2});
+    expect(seen).toEqual([
+      {url: '/api/v1/credentials/lan-tokens/0a1b2c3d', method: 'DELETE'},
+      {url: '/api/v1/credentials/lan-tokens?keep_current=true', method: 'DELETE'},
+    ]);
+  });
   it('escapes ids', async () => {
     let url = '';
     await createClient(() => ({token: 't'}), async u => { url = u; return respond(200, [])(); }).revisions('a/b');

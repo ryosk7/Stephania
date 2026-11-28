@@ -1041,7 +1041,11 @@ export interface paths {
          *     returns the non-trickle answer. Media never passes through this
          *     API. `tracks` maps the offer's MediaStreamTrack ids to roles. One
          *     phone at a time: an active session answers 409 busy unless
-         *     `replace` is true.
+         *     `replace` is true. A camera credential gets 403 forbidden_role
+         *     while a live session (any state but failed or closed) belongs to
+         *     anyone else, with or without `replace`; its session ends when the
+         *     credential expires or is revoked, and an offer that was in flight
+         *     while the credential was revoked answers 401 and leaves no session.
          */
         post: {
             parameters: {
@@ -1113,6 +1117,11 @@ export interface paths {
                             keyframe_requests?: number;
                             dropped?: number;
                             age_ms?: number;
+                            /**
+                             * @description Who opened the session
+                             * @enum {string}
+                             */
+                            owner?: "admin" | "camera";
                         };
                     };
                 };
@@ -1121,7 +1130,10 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        /** End the phone session */
+        /**
+         * End the phone session
+         * @description A camera credential may end only the session it opened (403 forbidden_role otherwise).
+         */
         delete: {
             parameters: {
                 query?: never;
@@ -1230,7 +1242,123 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke a camera credential (ends its phone session) */
+        /**
+         * Revoke a camera credential (ends its phone session)
+         * @description Also ends that credential's phone session when the credential is
+         *     already gone (404), e.g. after a revoke raced an offer.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Revoked */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/credentials/lan-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List enrolled owner tokens (admin only; never the tokens)
+         * @description Tokens (`t3b_…`) that Connect enrolled over BLE (`management.enroll`,
+         *     docs/AUTH.md) and that are not revoked, oldest first. `current` marks
+         *     the token this request uses. 503 lan_tokens_unavailable when the
+         *     device's token file cannot be read.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Tokens */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["LanToken"][];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        /**
+         * Revoke every enrolled owner token (admin only)
+         * @description With `keep_current=true` the token this request uses stays valid
+         *     ("sign out every other phone"). A factory reset also revokes all.
+         */
+        delete: {
+            parameters: {
+                query?: {
+                    keep_current?: "true" | "false";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Revoked */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            revoked: number;
+                        };
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/credentials/lan-tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one enrolled owner token (admin only)
+         * @description Effective at once; event streams opened with it end.
+         */
         delete: {
             parameters: {
                 query?: never;
@@ -1910,6 +2038,12 @@ export interface components {
             created_at_unix: number;
             expires_at_unix: number;
         };
+        LanToken: {
+            id: string;
+            created_unix: number;
+            /** @description The token this request uses */
+            current: boolean;
+        };
         Id: string;
         StoredScene: {
             id: components["schemas"]["Id"];
@@ -1937,7 +2071,7 @@ export interface components {
                  *     not_found(404) revision_conflict(409) engine_unavailable(503)
                  *     engine_start_failed(503) busy(503) not_implemented(501) program_inactive(409)
                  *     program_timeout(503) request_too_large(413) too_many_streams(429) busy(409, phone) invalid_offer(422) phone_unavailable(503) forbidden_role(403) invalid_audio(422)
-                 *     too_many_credentials(409) csrf_failed(403) invalid_login(401) login_throttled(429) login_busy(429)
+                 *     too_many_credentials(409) lan_tokens_unavailable(503) csrf_failed(403) invalid_login(401) login_throttled(429) login_busy(429)
                  *     weak_password(422) user_exists(409) last_admin(409)
                  *     unknown_asset(422) invalid_asset(422) invalid_template(422) too_many_templates(409) asset_in_use(409) too_many_assets(409) unsupported_media_type(415) too_many_scenes(409)
                  *     invalid_code(401, maintenance) code_throttled(429) window_open(409) window_closed(409)

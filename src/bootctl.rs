@@ -306,8 +306,28 @@ pub struct DataSnapshot {
     pub sqlite3: String,
 }
 
+/// The control plane's revocation journal next to its database
+/// (services/control/lib/revocations.rb). It is replayed at every control
+/// start, so revocations made after the snapshot survive a restore.
+pub const REVOCATION_JOURNAL: &str = "revocations.jsonl";
+
 impl DataSnapshot {
     fn snapshot_path(&self) -> PathBuf { self.dir.join("control.db") }
+
+    fn journal_path(&self) -> PathBuf { self.database.with_file_name(REVOCATION_JOURNAL) }
+
+    /// Empties the journal (never creates it, never follows a link: it
+    /// belongs to the control plane's user). Only `take` does this, once the
+    /// new snapshot covers every entry. Discarding a snapshot leaves the
+    /// journal alone: after a restore the control plane must still replay
+    /// it, and confirm may run before control has started.
+    fn truncate_journal(&self) -> Result<(), String> {
+        match std::fs::OpenOptions::new().write(true).truncate(true).custom_flags(libc::O_NOFOLLOW).open(self.journal_path()) {
+            Ok(f) => f.sync_all().map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("{}: {e}", self.journal_path().display())),
+        }
+    }
 
     /// Consistent online copy; replaces any previous snapshot atomically.
     /// The snapshot holds credential hashes, so its directory is 0700 and
@@ -317,6 +337,10 @@ impl DataSnapshot {
             return Ok(false);
         }
         private_dir(&self.dir)?;
+        // Before the copy: an entry written during the backup is then in
+        // both, which is harmless (replay is idempotent); after the copy it
+        // could be in neither.
+        self.truncate_journal()?;
         let tmp = self.dir.join("control.db.new");
         remove_if_exists(&tmp)?;
         create_private(&tmp)?;
@@ -823,6 +847,37 @@ mod tests {
         assert_eq!(v("1.2.3+build.7"), v("1.2.3"));
         for bad in ["", "1.2", "1.2.3.4", "v1.2.3", "ci-0123456789ab", "1.2.x", "1.2.3-", "1.2.3-a..b"] {
             assert!(Version::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn restore_keeps_the_revocation_journal_and_take_empties_it() {
+        let fx = Fx::new("journal");
+        let db = fx.dir.join("control.db");
+        let journal = fx.dir.join(REVOCATION_JOURNAL);
+        std::fs::write(&db, b"v3").unwrap();
+        std::fs::create_dir_all(fx.dir.join("snap")).unwrap();
+        std::fs::write(fx.dir.join("snap/control.db"), b"v2").unwrap();
+        let data = DataSnapshot { database: db.clone(), dir: fx.dir.join("snap"), sqlite3: "sqlite3".into() };
+        std::fs::write(&journal, b"{\"t\":\"camera\",\"sha256\":\"ab\"}\n").unwrap();
+        assert!(data.restore().unwrap());
+        assert_eq!(std::fs::read(&db).unwrap(), b"v2");
+        data.discard();
+        assert!(!std::fs::read(&journal).unwrap().is_empty(), "control replays revocations made after the snapshot");
+        if std::process::Command::new("sqlite3").arg("-version").output().is_ok_and(|o| o.status.success()) {
+            std::fs::remove_file(&db).unwrap();
+            std::process::Command::new("sqlite3").arg(&db).arg("create table t(x);").status().unwrap();
+            assert!(data.take().unwrap());
+            assert!(std::fs::read(&journal).unwrap().is_empty(), "the new snapshot contains every earlier revocation");
+            // Never created by root, never followed through a link.
+            std::fs::remove_file(&journal).unwrap();
+            assert!(data.take().unwrap());
+            assert!(!journal.exists());
+            let victim = fx.dir.join("victim");
+            std::fs::write(&victim, b"precious").unwrap();
+            std::os::unix::fs::symlink(&victim, &journal).unwrap();
+            assert!(data.take().is_err());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
         }
     }
 

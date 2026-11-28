@@ -19,7 +19,8 @@ export type OverlayTemplate = components['schemas']['OverlayTemplate'];
 export type OutputStatus = components['schemas']['OutputStatus'];
 /** GET /output: the full status for admins, only `configured` for operators. */
 export type OutputView = paths['/output']['get']['responses']['200']['content']['application/json'];
-export type Capabilities =paths['/capabilities']['get']['responses']['200']['content']['application/json'];
+export type Capabilities = paths['/capabilities']['get']['responses']['200']['content']['application/json'];
+export type LanToken = components['schemas']['LanToken'];
 
 /**
  * How requests authenticate: a bearer token (owner/bootstrap or enrolled
@@ -83,6 +84,9 @@ export function createClient(credentials: () => Credentials, fetcher: Fetch = (i
     createUser: (username: string, password: string, role: Role) => call<User>('/users', 'POST', {username, password, role}),
     updateUser: (uid: number, change: {role?: Role; disabled?: boolean; password?: string}) => call<User>(`/users/${uid}`, 'PATCH', change),
     deleteUser: (uid: number) => call<void>(`/users/${uid}`, 'DELETE'),
+    lanTokens: () => call<LanToken[]>('/credentials/lan-tokens'),
+    revokeLanToken: (tid: string) => call<void>(`/credentials/lan-tokens/${id(tid)}`, 'DELETE'),
+    revokeAllLanTokens: (keepCurrent = false) => call<{revoked: number}>(`/credentials/lan-tokens${keepCurrent ? '?keep_current=true' : ''}`, 'DELETE'),
     capabilities: () => call<Capabilities>('/capabilities'),
     status: () => call<EngineStatus>('/status'),
     start: () => call<Record<string, unknown>>('/stream/start', 'POST'),
