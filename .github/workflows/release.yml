@@ -62,7 +62,7 @@ jobs:
       commit: ${{ steps.v.outputs.commit }}
       signing: ${{ steps.v.outputs.signing }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || '' }}
           # All branches and tags: the tag must be on main.
@@ -101,13 +101,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/test-public"
           cp "$RUNNER_TEMP/test-keys/release-signing.pub" "$RUNNER_TEMP/test-keys/rauc-ca.pem" "$RUNNER_TEMP/test-public/"
       - if: steps.v.outputs.signing == 'test'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-test-public
           path: ${{ runner.temp }}/test-public
           retention-days: 1
       - if: steps.v.outputs.signing == 'test'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-test-keys
           path: ${{ runner.temp }}/test-keys
@@ -128,12 +128,12 @@ jobs:
       RELEASE_EPOCH: ${{ needs.prepare.outputs.epoch }}
       SIGNING: ${{ needs.prepare.outputs.signing }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
       - if: env.SIGNING == 'test'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-test-public
           path: ${{ runner.temp }}/keys
@@ -151,7 +151,7 @@ jobs:
           command: cargo build --release --locked --bin stephania --bin stephania-provision --bin stephania-pki --bin stephania-bootctl --bin stephania-maint --bin steph && cargo build --release --locked -p stephania-phone -p stephania-ble
       # No `cache:` input: setup-node v4 then restores no npm cache, which
       # other workflows could have written.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning]
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4.4.0 # zizmor: ignore[cache-poisoning]
         with:
           node-version: '22'
       - name: Build Studio
@@ -180,7 +180,7 @@ jobs:
           env STEPHANIA_RELEASE_VERSION="$RELEASE_VERSION" SOURCE_DATE_EPOCH="$RELEASE_EPOCH" \
             os/release/stage.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/installer" "$RUNNER_TEMP/stage"
           echo "digest=$(sha256sum "$RUNNER_TEMP/stage/STAGE.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-stage
           path: ${{ runner.temp }}/stage
@@ -208,7 +208,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
@@ -228,7 +228,7 @@ jobs:
           fi
           echo "file=$file" >> "$GITHUB_OUTPUT"
           echo "$file sha256 $(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stephctl-${{ matrix.target }}
           path: ${{ steps.pkg.outputs.file }}
@@ -257,7 +257,7 @@ jobs:
       SIGNING: ${{ needs.prepare.outputs.signing }}
       STAGE_DIGEST: ${{ needs.image.outputs.stage-digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
@@ -265,11 +265,11 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends rauc squashfs-tools mtools zip unzip cpio xz-utils >/dev/null
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-stage
           path: ${{ runner.temp }}/stage
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: stephctl-*
           merge-multiple: true
@@ -280,7 +280,7 @@ jobs:
             echo "stephctl-$RELEASE_VERSION-$t"; done | LC_ALL=C sort)
           [ "$(find "$RUNNER_TEMP/stephctl" -mindepth 1 -printf '%f\n' | LC_ALL=C sort)" = "$want" ] || { ls -la "$RUNNER_TEMP/stephctl"; echo "::error::unexpected stephctl archives"; exit 1; }
       - if: env.SIGNING == 'test'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-test-keys
           path: ${{ runner.temp }}/test-keys
@@ -334,7 +334,7 @@ jobs:
         run: |
           STEPHANIA_VERIFY_REQUIRE_RAUC=1 os/release/verify.sh "$RUNNER_TEMP/dist" "$RUNNER_TEMP/trusted/release-signing.pub" "$RUNNER_TEMP/trusted/rauc-ca.pem"
       - if: env.SIGNING == 'production'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
           path: ${{ runner.temp }}/dist
@@ -342,7 +342,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - if: env.SIGNING == 'test'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run
           path: ${{ runner.temp }}/dist
@@ -361,7 +361,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       SUMS_DIGEST: ${{ needs.sign.outputs.sums-digest }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
           path: ${{ runner.temp }}/dist

@@ -43,7 +43,7 @@ runs:
       run: |
         case "$CACHE_MODE" in shared|none) ;; *) echo "::error::cache must be shared or none, not $CACHE_MODE"; exit 1;; esac
         echo "prefix=rust-${RUNNER_ARCH}-${PROFILE}-${RECIPE_HASH}" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.cache == 'shared'
       id: restore
       with:
@@ -76,7 +76,7 @@ runs:
           -v "$PWD:/work" -w /work "$ref" bash -Eeuo pipefail -c 'trap "sccache --show-stats" EXIT; eval "$1"' _ "$BUILD_COMMAND"
         echo "Build/test command: $((SECONDS-start))s" >> "$GITHUB_STEP_SUMMARY"
     # Only main writes caches: PR builds never evict main's warm state.
-    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.cache == 'shared' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
       with:
         path: |
