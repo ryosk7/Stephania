@@ -19,6 +19,7 @@ require_relative "lib/asset_store"
 require_relative "lib/template_validator"
 require_relative "lib/output_store"
 require_relative "lib/body_limit"
+require_relative "lib/revocations"
 
 # Stephania management plane. Contract: contracts/openapi.yaml.
 #
@@ -90,9 +91,10 @@ class Control < Sinatra::Base
 
     def throttle = (@throttle ||= Accounts::Throttle.new)
     def login_gate = (@login_gate ||= Accounts::LoginGate.new)
-    # Camera credential id that opened the current phone session (nil when
-    # the owner opened it); revoking that credential ends the session.
-    attr_accessor :phone_session_owner
+
+    # Files kept next to the database but outside it, so that restoring a
+    # pre-update snapshot of the database leaves them alone (docs/UPDATE.md).
+    def beside_db(path, name) = (path == ":memory:" ? nil : File.join(File.dirname(path), name))
 
     def configure_storage(path)
       database = Sequel.sqlite(path, max_connections: 1, timeout: 1000)
@@ -100,6 +102,8 @@ class Control < Sinatra::Base
       database.run("PRAGMA journal_mode = WAL") unless path == ":memory:"
       Sequel.extension :migration
       Sequel::Migrator.run(database, MIGRATIONS)
+      Revocations.configure(beside_db(path, "revocations.jsonl"))
+      Revocations.replay(database)
       self.db = database
       @engine_instance = nil
     end
@@ -117,7 +121,8 @@ class Control < Sinatra::Base
 
     def configure_from_env(env = ENV)
       self.token = env["STEPHANIA_CONTROL_TOKEN"]
-      self.lan = LanAccess.new(pki_dir: env["STEPHANIA_PKI_DIR"], tokens_file: env["STEPHANIA_CONTROL_TOKENS_FILE"])
+      self.lan = LanAccess.new(pki_dir: env["STEPHANIA_PKI_DIR"], tokens_file: env["STEPHANIA_CONTROL_TOKENS_FILE"],
+        revoked_file: beside_db(env.fetch("STEPHANIA_CONTROL_DB", ":memory:"), "lan-token-revocations.json"))
       self.engine = EngineClient.new(socket_path: env.fetch("STEPHANIA_ENGINE_SOCKET", EngineClient::DEFAULT_SOCKET))
       # stephania-phone speaks the same framing (docs/PHONE.md); answers wait for
       # ICE gathering, hence the longer timeout.
@@ -197,18 +202,54 @@ class Control < Sinatra::Base
       row if row && row[:expires_at_unix] > Time.now.to_i
     end
 
+    def camera_credential_live?(id)
+      settings.db[:camera_credentials].where(id: id).where(Sequel[:expires_at_unix] > Time.now.to_i).count.positive?
+    end
+
     def credential_json(row)
       {id: row[:id], label: row[:label], created_at_unix: row[:created_at_unix], expires_at_unix: row[:expires_at_unix]}
     end
 
-    PHONE_STATUS = {"busy" => 409, "invalid_offer" => 422, "invalid_params" => 422}.freeze
+    # stephania-phone answers "forbidden" when a camera credential tries to
+    # take over or end a session another principal opened.
+    PHONE_STATUS = {"busy" => 409, "invalid_offer" => 422, "invalid_params" => 422, "forbidden" => 403}.freeze
 
     def phone_call(method, params = nil)
       settings.phone.call(method, params, request_id: request_id)
     rescue EngineClient::RemoteError => e
-      fail_with PHONE_STATUS.fetch(e.code, 502), e.code, e.message
+      fail_with PHONE_STATUS.fetch(e.code, 502), e.code == "forbidden" ? "forbidden_role" : e.code, e.message
     rescue EngineClient::Unavailable
       fail_with 503, "phone_unavailable", "phone media service is not reachable"
+    end
+
+    # Ends the phone session if (and only if) camera credential `id` opened
+    # it. stephania-phone keeps the opener, so this works after a control
+    # restart too; a session of anyone else is left alone.
+    def close_camera_session(id)
+      settings.phone.call("session.close", {owner: id}, request_id: request_id)
+    rescue EngineClient::Unavailable, EngineClient::RemoteError
+      nil # forbidden: not that credential's session; unavailable: no session
+    end
+
+    # Enrolled owner tokens for the admin API; 503 when tokens.json is not
+    # configured or not readable.
+    def lan_tokens!
+      settings.lan&.tokens || fail_with(503, "lan_tokens_unavailable", "enrolled tokens are not readable on this device")
+    end
+
+    def lan_token_json(entry)
+      {id: entry["id"], created_unix: entry["created_unix"], current: !@lan_token.nil? && entry["sha256"] == @lan_token["sha256"]}
+    end
+
+    def revoke_lan_tokens(entries)
+      return if entries.empty?
+
+      settings.lan.revoke(entries.map { |t| t["sha256"] })
+      # Streams opened with them end now, not at the next heartbeat check.
+      principals = entries.map { |t| "token:#{t["sha256"]}" }
+      settings.events.close_where { |sub| principals.include?(sub.principal) }
+    rescue ArgumentError, IOError, SystemCallError => e
+      fail_with 503, "lan_tokens_unavailable", "could not revoke: #{e.message}"
     end
 
     # stephania-maint error code -> HTTP status. "internal" (e.g. sshd did
@@ -400,11 +441,13 @@ class Control < Sinatra::Base
     bearer = header.start_with?("Bearer ")
     # The bootstrap token is accepted only on the loopback listener; the LAN
     # (the TLS listener, whatever Host it names) accepts only tokens the
-    # owner enrolled over BLE (revoked by factory reset).
+    # owner enrolled over BLE (revoked one by one by an admin, or all by a
+    # factory reset).
     local = !@lan_request && bearer && env_token && supplied.bytesize == token.bytesize &&
       OpenSSL.fixed_length_secure_compare(supplied, token)
     @bootstrap = local
-    owner = local || (bearer && settings.lan&.issued_token?(supplied))
+    @lan_token = (!local && bearer && settings.lan&.issued_token(supplied)) || nil
+    owner = local || @lan_token
     @camera = !owner && bearer && camera_credential(supplied)
     if owner
       @principal = {kind: "owner", role: "admin"}
@@ -490,6 +533,7 @@ class Control < Sinatra::Base
   delete "/api/v1/auth/session" do
     if @session
       settings.db[:sessions].where(token_sha256: @session[:token_sha256]).delete
+      Revocations.session(@session[:token_sha256])
       settings.events.close_where { |sub| sub.session == @session[:token_sha256] }
     end
     response.delete_cookie(Accounts::COOKIE, path: "/api/", httponly: true, secure: request.ssl?, same_site: :strict)
@@ -521,11 +565,15 @@ class Control < Sinatra::Base
       fail_with 422, "weak_password", problem
     end
     db = settings.db
+    ended = nil
     db.transaction do
       db[:users].where(id: user[:id]).update(password_hash: Accounts.hash_password(input["new_password"]))
       # Every other session of this user ends.
-      db[:sessions].where(user_id: user[:id]).exclude(token_sha256: @session[:token_sha256]).delete
+      others = db[:sessions].where(user_id: user[:id]).exclude(token_sha256: @session[:token_sha256])
+      ended = others.select_map(:token_sha256)
+      others.delete
     end
+    Revocations.user(db[:users].where(id: user[:id]).first, sessions: ended)
     settings.events.close_where { |sub| sub.user_id == user[:id] && sub.session != @session[:token_sha256] }
     status 204
     ""
@@ -571,13 +619,17 @@ class Control < Sinatra::Base
     changes[:role] = input["role"] if input["role"]
     changes[:disabled] = input["disabled"] unless input["disabled"].nil?
     changes[:password_hash] = Accounts.hash_password(input["password"]) if input["password"]
+    ended = nil
     db.transaction do
       db[:users].where(id: user[:id]).update(changes)
       # A changed password, role or disabled account ends existing sessions.
+      ended = db[:sessions].where(user_id: user[:id]).select_map(:token_sha256)
       db[:sessions].where(user_id: user[:id]).delete
     end
+    updated = db[:users].where(id: user[:id]).first
+    Revocations.user(updated, sessions: ended)
     settings.events.close_where { |sub| sub.user_id == user[:id] }
-    json_reply(Accounts.user_json(db[:users].where(id: user[:id]).first))
+    json_reply(Accounts.user_json(updated))
   end
 
   delete "/api/v1/users/:id" do
@@ -589,6 +641,7 @@ class Control < Sinatra::Base
       fail_with 409, "last_admin", "at least one enabled admin must remain"
     end
     db[:users].where(id: user[:id]).delete
+    Revocations.user_deleted(user)
     settings.events.close_where { |sub| sub.user_id == user[:id] }
     status 204
     ""
@@ -913,12 +966,20 @@ class Control < Sinatra::Base
     end
     params = {sdp: input["sdp"], tracks: input["tracks"]}
     params[:replace] = input["replace"] unless input["replace"].nil?
-    # A camera may not take over a session opened by someone else.
-    if @camera && params[:replace] && Control.phone_session_owner != @camera[:id]
-      fail_with 403, "forbidden_role", "a camera credential cannot replace another session"
+    # stephania-phone records who opened the session and refuses a camera
+    # that would take over a live session of anyone else, with or without
+    # replace; it also ends the session when the credential expires.
+    if @camera
+      params[:owner] = @camera[:id]
+      params[:expires_at_unix] = @camera[:expires_at_unix]
     end
     result = phone_call("session.offer", params)
-    Control.phone_session_owner = @camera && @camera[:id]
+    # Revoked while this offer was in flight: the revocation may have closed
+    # the old session before this one existed, so close it here.
+    if @camera && !camera_credential_live?(@camera[:id])
+      close_camera_session(@camera[:id])
+      fail_with 401, "unauthorized", "the camera credential was revoked"
+    end
     json_reply(result)
   end
 
@@ -927,11 +988,9 @@ class Control < Sinatra::Base
   end
 
   delete "/api/v1/cameras/session" do
-    if @camera && Control.phone_session_owner != @camera[:id]
-      fail_with 403, "forbidden_role", "a camera credential can only end its own session"
-    end
-    phone_call("session.close")
-    Control.phone_session_owner = nil
+    # A camera may end only the session it opened (stephania-phone answers
+    # forbidden otherwise).
+    phone_call("session.close", @camera ? {owner: @camera[:id]} : nil)
     status 204
     ""
   end
@@ -965,17 +1024,41 @@ class Control < Sinatra::Base
   delete "/api/v1/credentials/camera/:id" do
     id = params[:id]
     fail_with 400, "invalid_id", "credential id must be 8 hex digits" unless id.match?(/\A[0-9a-f]{8}\z/)
-    fail_with 404, "not_found", "no such credential" if settings.db[:camera_credentials].where(id: id).delete.zero?
-    if Control.phone_session_owner == id
-      begin
-        settings.phone.call("session.close", nil, request_id: request_id)
-      rescue EngineClient::Unavailable, EngineClient::RemoteError
-        nil # the session ends with the service anyway
-      end
-      Control.phone_session_owner = nil
-    end
+    rows = settings.db[:camera_credentials].where(id: id)
+    row = rows.first
+    deleted = rows.delete
+    Revocations.camera(row) if row
+    # Also when the row is already gone: a repeated revoke still ends a
+    # session that an in-flight offer opened.
+    close_camera_session(id)
+    fail_with 404, "not_found", "no such credential" if deleted.zero?
     status 204
     ""
+  end
+
+  # Enrolled owner tokens (t3b_, BLE management.enroll; docs/AUTH.md).
+  # Admin only. Never returns the tokens or their hashes.
+  get "/api/v1/credentials/lan-tokens" do
+    json_reply(lan_tokens!.map { |t| lan_token_json(t) })
+  end
+
+  delete "/api/v1/credentials/lan-tokens/:id" do
+    id = params[:id]
+    fail_with 400, "invalid_id", "token id must be 8 hex digits" unless id.match?(/\A[0-9a-f]{8}\z/)
+    found = lan_tokens!.select { |t| t["id"] == id }
+    fail_with 404, "not_found", "no such token" if found.empty?
+    revoke_lan_tokens(found)
+    status 204
+    ""
+  end
+
+  # Revokes every enrolled token; ?keep_current=true keeps the one this
+  # request uses ("sign out every other phone").
+  delete "/api/v1/credentials/lan-tokens" do
+    keep = params["keep_current"] == "true" && @lan_token
+    targets = lan_tokens!.reject { |t| keep && t["sha256"] == @lan_token["sha256"] }
+    revoke_lan_tokens(targets)
+    json_reply({revoked: targets.size})
   end
 
   # Program audio inputs (docs/AUDIO.md): stored configuration plus the

@@ -1,0 +1,20 @@
+[Unit]
+Description=Stephania factory reset (factory-reset file on the SELECTOR partition)
+# Physical confirmation: only someone holding the microSD card can put the
+# file there (docs/AUTH.md, crate::factory_reset). Runs before anything
+# that reads or recreates the state it removes.
+DefaultDependencies=no
+RequiresMountsFor=/data /boot/selector /var/lib/stephania
+After=local-fs.target
+Before=stephania-firstboot.service stephania-data-restore.service stephania-provision.service stephania-control.service
+Before=stephania-maint.service stephania-pki.service stephania.service stephania-phone.service stephania-ble.service
+Before=NetworkManager.service sysinit.target
+ConditionPathExists=|/boot/selector/factory-reset
+ConditionPathExists=|/boot/selector/factory-reset.txt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/stephania-provision factory-reset
+
+[Install]
+WantedBy=multi-user.target

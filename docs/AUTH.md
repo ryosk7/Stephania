@@ -40,7 +40,9 @@ address.
 | Read status, scenes, audio, events | ✓ | ✓ |
 | Start/stop stream, Program transition, audio gain/mute/inputs | ✓ | ✓ |
 | Create/edit/delete/import scenes | ✓ | – |
-| Users, camera credentials | ✓ | – |
+| Users, camera credentials, enrolled tokens | ✓ | – |
+| Stream destination (`GET /api/v1/output`): URL and the key's last 4 characters | ✓ | only `configured` |
+| Set, replace or clear the stream destination (`PUT`/`DELETE /api/v1/output`) | ✓ | – |
 
 Operators are for running an event without being able to change its
 layouts. The rule is enforced in the API (`403 forbidden_role`); the Studio
@@ -62,6 +64,66 @@ percent-encoded spellings such as `/api/v1/%75sers` get the same answer.
   check every request already gets and to `SameSite=Strict`.
 - `DELETE /api/v1/auth/session` signs out and closes that session's event
   stream.
+
+## Enrolled tokens
+
+Each `management.enroll` over BLE gives Connect a new `t3b_…` token
+(stephania-provision stores only its SHA-256 in `tokens.json`, at most 16,
+oldest dropped). An admin lists and revokes them:
+
+- `GET /api/v1/credentials/lan-tokens`: `{id, created_unix, current}` per
+  token, never the token or its hash; `current` is the token of this
+  request.
+- `DELETE /api/v1/credentials/lan-tokens/{id}`: revokes one token, e.g. of
+  a lost or sold phone. Effective with the next request; event streams
+  opened with it end.
+- `DELETE /api/v1/credentials/lan-tokens[?keep_current=true]`: revokes all
+  (or all but the caller's).
+
+The Studio shows this as "Enrolled phones" in `#/settings`. The control
+plane cannot write `tokens.json`, so it keeps the revoked hashes in
+`lan-token-revocations.json` next to its database (outside it, so a
+database restore after a rejected update cannot undo a revocation) and
+drops hashes that have left `tokens.json`. An unreadable revocation list
+refuses every enrolled token.
+
+## Revocations and update rollback
+
+A rejected update trial puts the pre-update control database back
+(docs/UPDATE.md). So that this does not bring back access that was taken
+away during the trial, every revocation is also appended to
+`revocations.jsonl` next to the database: revoked camera credentials,
+ended sessions, and the state of a user after a role, disabled or password
+change or a deletion (with the sessions that change ended). The control
+plane replays the journal at every start (each entry is idempotent and
+matches a user by id, name and creation time); stephania-bootctl empties
+it when it takes a new snapshot (the snapshot then contains every entry).
+
+## Factory reset
+
+There is no reset button on a Raspberry Pi 5, so the physical confirmation
+is the microSD card: power off, put the card in a computer, create an
+empty file named `factory-reset` (`factory-reset.txt` also works) on the
+small FAT drive labelled SELECTOR, put the card back and power on.
+`stephania-factory-reset.service` (`stephania-provision factory-reset`,
+`src/factory_reset.rs`) runs before any Stephania service and removes:
+
+- ownership (the device is claimable over BLE again) and every enrolled
+  LAN token;
+- the control database: Studio accounts and sessions, camera credentials,
+  scenes, templates and audio settings, plus the token revocation list,
+  the revocation journal and uploaded assets;
+- the bootstrap token (`control.env`; stephania-firstboot makes a new one);
+- the maintenance state: SSH user and host CAs, host key, maintenance code
+  secret, KRL and window state (docs/MAINTENANCE.md);
+- the device PKI (stephania-pki issues a new CA and certificate, so pinned
+  phones and `stephctl` must enroll again);
+- the pre-update snapshot, so no later rollback restores the old database;
+- the Wi-Fi profiles Stephania created (`stephania-*`).
+
+The host name, update state and installed slots stay. The trigger file is
+removed last, so a power loss during the reset repeats it on the next boot.
+Rewriting the whole card is the other way to reset.
 
 ## Login throttling
 
@@ -109,7 +171,8 @@ everywhere (`415 unsupported_media_type`).
 The Studio signs in with an account; a "Connect with the admin token" fallback is
 kept for first-time setup and maintenance. Routes: `#/` dashboard,
 `#/studio` scenes and layout, `#/audio` program audio, `#/settings`
-password and (admins) users.
+stream destination (admins edit it, operators see whether it is set),
+password and (admins) users and enrolled phones.
 
 ## Phone app and PCs
 

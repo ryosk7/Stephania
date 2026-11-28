@@ -127,6 +127,71 @@ class LanAccessTest < Minitest::Test
     assert_equal [403, "forbidden_host"], call(host: "stephania-ab12.local", https: true, token: ISSUED)
   end
 
+  def lan(method, path, token)
+    env = {"HTTP_HOST" => "stephania-ab12.local", "HTTPS" => "on", "rack.url_scheme" => "https", "HTTP_AUTHORIZATION" => "Bearer #{token}"}
+    send(method, path, {}, env)
+    [last_response.status, (JSON.parse(last_response.body) rescue nil)]
+  end
+
+  def test_enrolled_tokens_are_listed_and_revoked_one_or_all
+    other = "t3b_#{"2e" * 32}"
+    third = "t3b_#{"3d" * 32}"
+    File.write(@tokens, JSON.generate(tokens: [ISSUED, other, third].each_with_index.map { |t, i|
+      {id: format("%08x", i + 1), sha256: OpenSSL::Digest::SHA256.hexdigest(t), created_unix: 100 + i}
+    }))
+    revoked = File.join(@dir, "revoked.json")
+    Control.lan = LanAccess.new(pki_dir: @dir, tokens_file: @tokens, revoked_file: revoked)
+
+    status, list = lan(:get, "/api/v1/credentials/lan-tokens", ISSUED)
+    assert_equal 200, status
+    assert_equal [{"id" => "00000001", "created_unix" => 100, "current" => true},
+      {"id" => "00000002", "created_unix" => 101, "current" => false},
+      {"id" => "00000003", "created_unix" => 102, "current" => false}], list
+    refute_includes last_response.body, OpenSSL::Digest::SHA256.hexdigest(ISSUED), "hashes are not exposed"
+
+    assert_equal 204, lan(:delete, "/api/v1/credentials/lan-tokens/00000002", ISSUED).first
+    assert_equal [401, "unauthorized"], call(host: "stephania-ab12.local", https: true, token: other), "revoked at once"
+    assert_equal 404, lan(:delete, "/api/v1/credentials/lan-tokens/00000002", ISSUED).first
+    assert_equal 400, lan(:delete, "/api/v1/credentials/lan-tokens/zz", ISSUED).first
+    assert_equal %w[00000001 00000003], lan(:get, "/api/v1/credentials/lan-tokens", ISSUED).last.map { |t| t["id"] }
+
+    # "Sign out every other phone" keeps the caller's token.
+    status, result = lan(:delete, "/api/v1/credentials/lan-tokens?keep_current=true", ISSUED)
+    assert_equal [200, {"revoked" => 1}], [status, result]
+    assert_equal [401, "unauthorized"], call(host: "stephania-ab12.local", https: true, token: third)
+    assert_equal 200, call(host: "stephania-ab12.local", https: true, token: ISSUED).first
+
+    # The revocation list is kept outside the database and survives a restart.
+    Control.configure_storage(":memory:")
+    Control.lan = LanAccess.new(pki_dir: @dir, tokens_file: @tokens, revoked_file: revoked)
+    assert_equal [401, "unauthorized"], call(host: "stephania-ab12.local", https: true, token: other)
+    assert_equal [200, {"revoked" => 1}], lan(:delete, "/api/v1/credentials/lan-tokens", ISSUED)
+    assert_equal [401, "unauthorized"], call(host: "stephania-ab12.local", https: true, token: ISSUED)
+
+    # Hashes that left tokens.json (eviction, reset) leave the list too.
+    write_tokens([], mtime: Time.now + 5)
+    Control.token = BOOT
+    status, = call(host: "localhost", https: false, token: BOOT)
+    assert_equal 200, status
+    get "/api/v1/credentials/lan-tokens", {}, {"HTTP_HOST" => "localhost", "HTTP_AUTHORIZATION" => "Bearer #{BOOT}"}
+    assert_equal [], JSON.parse(last_response.body)
+    Control.lan.revoke([])
+    assert_equal [], JSON.parse(File.read(revoked))["revoked"]
+
+    # An unreadable revocation list refuses every token.
+    write_tokens([ISSUED], mtime: Time.now + 10)
+    File.write(revoked, "{broken")
+    File.utime(Time.now + 15, Time.now + 15, revoked)
+    assert_equal [401, "unauthorized"], call(host: "stephania-ab12.local", https: true, token: ISSUED)
+  end
+
+  def test_lan_tokens_need_an_admin_and_a_readable_token_file
+    Control.lan = LanAccess.new(pki_dir: @dir, tokens_file: File.join(@dir, "missing.json"), revoked_file: File.join(@dir, "r.json"))
+    get "/api/v1/credentials/lan-tokens", {}, {"HTTP_HOST" => "localhost", "HTTP_AUTHORIZATION" => "Bearer #{BOOT}"}
+    assert_equal 503, last_response.status
+    assert_equal "lan_tokens_unavailable", JSON.parse(last_response.body).dig("error", "code")
+  end
+
   def test_issued_tokens_alone_configure_the_api
     Control.token = nil
     assert_equal 200, call(host: "localhost", https: false, token: ISSUED).first

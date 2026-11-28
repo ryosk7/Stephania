@@ -473,8 +473,10 @@ impl OwnershipManager {
         Ok(nonce)
     }
 
-    /// Factory reset of ownership. Requires a physical confirmation (button
-    /// held at boot) — remote ownership loss alone never unclaims a device.
+    /// Factory reset of ownership. Requires a physical confirmation (a
+    /// `factory-reset` file on the card's SELECTOR partition,
+    /// crate::factory_reset): remote ownership loss alone never unclaims a
+    /// device.
     pub fn factory_reset(&mut self, physical_confirmation: bool) -> Result<&Ownership, ClaimError> {
         if !physical_confirmation {
             return Err(ClaimError::PhysicalConfirmationRequired);
@@ -781,6 +783,22 @@ mod tests {
         assert_eq!(m.factory_reset(false), Err(ClaimError::PhysicalConfirmationRequired));
         assert_eq!(m.reported_state(), "CLAIMED");
         assert_eq!(m.factory_reset(true).unwrap(), &Ownership::Unclaimed);
+        // A reset also drops outstanding operation nonces and every peer's
+        // lockout, so neither carries over to the next owner.
+        let mut m = OwnershipManager::new(Ownership::Unclaimed);
+        claimed(&mut m, now);
+        m.operation_challenge("owner", now).unwrap();
+        for _ in 0..MAX_FAILED_ATTEMPTS {
+            m.operation_challenge("p", now).unwrap();
+            assert_eq!(m.authorize("p", "wifi.scan", b"", &[0; 32], now), Err(ClaimError::BadProof));
+        }
+        assert_eq!(m.authorize("p", "wifi.scan", b"", &[0; 32], now), Err(ClaimError::LockedOut));
+        m.factory_reset(true).unwrap();
+        assert!(m.operation_nonces.is_empty());
+        assert!(m.lockout.peers.is_empty());
+        let key = claimed(&mut m, now);
+        let nonce = m.operation_challenge("p", now).unwrap();
+        assert_eq!(m.authorize("p", "wifi.scan", b"", &operation_proof(&key, &nonce, "wifi.scan", b""), now), Ok(nonce));
         let mut r = OwnershipManager::new(Ownership::RecoveryRequired);
         assert_eq!(r.begin_pairing(now), Err(ClaimError::NotClaimable));
         assert_eq!(r.operation_challenge("p", now), Err(ClaimError::NotOwner));

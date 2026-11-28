@@ -42,10 +42,25 @@ stephania-phone ──Unix socket (H.264 access units)──▶ engine ── li
 The owner issues short-lived camera tokens (`POST /api/v1/credentials/camera
 {ttl_s ≤ 86400, label}` → `t3c_…`, shown once, stored as SHA-256, at most 8).
 A camera token can only call the three camera-session endpoints (403
-`forbidden_role` elsewhere, including events, status and credentials),
-cannot replace or end a session it did not open, stops working at expiry,
-and revoking it ends the session it opened. A session already running when
-its credential expires continues until it is closed or revoked.
+`forbidden_role` elsewhere, including events, status and credentials) and
+stops working at expiry. Its session ends with it:
+
+- stephania-phone, not the control plane, records who opened the session
+  (`session.offer {…, owner, expires_at_unix}`, where `owner` is the
+  credential id and is absent for an admin), so this holds across control
+  restarts.
+- A camera cannot take over a live session of anyone else (another camera
+  or an admin), with or without `replace`: stephania-phone answers
+  `forbidden` (HTTP 403 `forbidden_role`) unless the session is `failed` or
+  `closed`. ICE `disconnected` is transient and counts as live, so a
+  network blip does not hand the session to another camera; the opener
+  reconnects with `replace: true`.
+- A camera can end only its own session (`session.close {owner}`).
+- stephania-phone closes the session when the credential expires.
+- Revoking the credential (`DELETE /api/v1/credentials/camera/{id}`) closes
+  its session, also when the row is already gone. An offer that was in
+  flight during the revoke is checked again when stephania-phone answers;
+  its new session is closed and the offer gets 401.
 
 ## Engine ingest framing
 `u32be length ‖ payload`. Client → engine: `0x01 ‖ source ‖ pts_us u64be ‖

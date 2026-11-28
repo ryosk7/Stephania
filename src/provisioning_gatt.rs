@@ -484,7 +484,12 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
         Ok(json!({"state": network_name(self.network_state)}))
     }
 
-    /// Called by the GPIO handler when the reset button is held at boot.
+    /// In-process equivalent of the boot-time factory reset
+    /// (crate::factory_reset), which removes the same files before this
+    /// service starts: ownership and every enrolled LAN token. It also drops
+    /// the in-memory BLE state (operation nonces, per-peer lockout, the
+    /// replay cache and per-link authentication) so none of it outlives the
+    /// previous owner.
     pub fn physical_reset(&mut self) -> Result<(), RpcError> {
         self.ownership.factory_reset(true)?;
         // A new owner must not inherit the previous owner's LAN access.
@@ -799,9 +804,12 @@ mod tests {
         assert_eq!(*s.ownership(), Ownership::Unclaimed);
         let mut t = svc(FakeNetwork::default());
         p.claim(&mut t, now);
+        assert!(t.authenticated("p"));
         t.physical_reset().unwrap();
         assert_eq!(*t.ownership(), Ownership::Unclaimed);
         assert_eq!(t.store.saved.last(), Some(&Ownership::Unclaimed));
+        assert!(!t.authenticated("p"));
+        assert!(t.replay.is_empty());
     }
 
     #[test]

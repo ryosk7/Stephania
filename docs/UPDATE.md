@@ -66,6 +66,15 @@ refuses to bundle boot images that do not name their slot, and
    state directory's owner, so the control plane can write it. The
    snapshot is discarded once restored, after a commit, and after a
    trial rejected without having run.
+   Revocations made after the snapshot (camera credentials, sessions,
+   disabled, demoted or deleted users, changed passwords) are also kept in
+   the revocation journal `revocations.jsonl` next to the database, outside
+   the snapshot; the control plane replays it at every start, so a restore
+   cannot bring revoked access back (docs/AUTH.md). `snapshot` empties the
+   journal before the backup (an entry written meanwhile is then in both,
+   which is harmless; a link there is refused); discarding the snapshot
+   leaves it alone, so control can still replay it after a restore. Revoked
+   LAN tokens are in their own file and are never rolled back.
 7. Deadline and watchdog: `stephania-update-deadline.timer` rejects a trial not
    confirmed 10 min after boot; the hardware watchdog
    (`dtparam=watchdog=on`, `os/systemd/10-stephania-watchdog.conf`) turns a

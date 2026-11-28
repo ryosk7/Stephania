@@ -3,7 +3,14 @@
 //! The provisioning service issues a token to the authenticated owner over
 //! BLE (`management.enroll`, sealed) and stores only its SHA-256. The
 //! control plane reads the same file and accepts `Authorization: Bearer
-//! <token>` for LAN (TLS) requests. A factory reset clears every token.
+//! <token>` for LAN (TLS) requests. A factory reset (crate::factory_reset)
+//! deletes the file, and with it every token.
+//!
+//! Revocation of single tokens is done by the control plane, which cannot
+//! write this file: it keeps the revoked hashes in its own database and
+//! revocation journal (`/api/v1/credentials/lan-tokens`, docs/AUTH.md), so
+//! a revoked token stays revoked until the oldest-first eviction below or a
+//! factory reset removes it here too.
 //!
 //! File: `{"tokens":[{"id","sha256","created_unix"}]}`, mode 0640 in a
 //! setgid directory shared with the control group. At most MAX_TOKENS;

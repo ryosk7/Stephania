@@ -13,6 +13,7 @@
 | `../os/bluez/main.conf` | `/etc/bluetooth/main.conf` (LE-only, static address, MTU 517) |
 | `stephania.sysusers.conf` | `/usr/lib/sysusers.d/stephania.conf` |
 | `stephania.tmpfiles.conf` | `/usr/lib/tmpfiles.d/stephania.conf` — shared LAN token directory |
+| `stephania-factory-reset.service` | `/etc/systemd/system/` — runs `stephania-provision factory-reset` at boot only when `/boot/selector/factory-reset` (or `.txt`) exists (docs/AUTH.md) |
 | `stephania-pki.service` / `.timer` | `/etc/systemd/system/` — device CA and LAN TLS certificate (`stephania-pki ensure`), re-checked every 5 min; restarts control only when a certificate is reissued |
 
 ```bash

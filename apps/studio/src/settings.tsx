@@ -1,9 +1,9 @@
 // Settings: the stream destination (admins set it; everyone sees whether
-// one is configured), own password (signed-in users) and user management
-// (admins). Roles: admin = everything; operator = run the show (start/stop,
-// Program, audio), no scene editing or account management.
+// one is configured), own password (signed-in users), user management and
+// enrolled phones (admins). Roles: admin = everything; operator = run the
+// show (start/stop, Program, audio), no scene editing or account management.
 import React, {useEffect, useState} from 'react';
-import type {createClient, Me, OutputView, Role, User} from './api/client';
+import type {createClient, LanToken, Me, OutputView, Role, User} from './api/client';
 import {outputProblem, outputSummary, YOUTUBE_URL} from './output';
 
 type Api = ReturnType<typeof createClient>;
@@ -11,6 +11,7 @@ const ROLE_NAMES: Record<Role, string> = {admin: 'Admin', operator: 'Operator'};
 
 export function Settings({api, me, onMessage}: {api: Api; me: Me; onMessage: (m: string) => void}) {
   const [users, setUsers] = useState<User[]>([]);
+  const [tokens, setTokens] = useState<LanToken[] | null>(null);
   const [form, setForm] = useState({username: '', password: '', role: 'operator' as Role});
   const [pw, setPw] = useState({current: '', next: ''});
   const admin = me.role === 'admin';
@@ -19,6 +20,11 @@ export function Settings({api, me, onMessage}: {api: Api; me: Me; onMessage: (m:
 
   async function run(f: () => Promise<void>) { try { await f(); } catch (e) { onMessage(String(e)); } }
   const load = async () => { if (admin) setUsers(await api.users()); };
+  // Not readable on every device (no LAN enrollment yet): then the section is hidden.
+  const loadTokens = async () => { if (admin) setTokens(await api.lanTokens().catch(() => null)); };
+  function revoke(f: () => Promise<unknown>, done: string) {
+    void run(async () => { try { await f(); onMessage(done); } finally { await loadTokens(); } });
+  }
   /** Optimistic: the control changes at once; the server answer (or a reload on error) settles it. */
   function change(u: User, patch: {role?: Role; disabled?: boolean}, done: string) {
     setUsers(xs => xs.map(x => (x.id === u.id ? {...x, ...patch} : x)));
@@ -27,7 +33,7 @@ export function Settings({api, me, onMessage}: {api: Api; me: Me; onMessage: (m:
     });
   }
   const loadOutput = async () => { setOutput(await api.output()); };
-  useEffect(() => { void run(load); void run(loadOutput); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void run(load); void run(loadOutput); void loadTokens(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   function saveOutput() {
     const problem = outputProblem(dest.url, dest.key);
     if (problem) { onMessage(problem); return; }
@@ -91,6 +97,31 @@ export function Settings({api, me, onMessage}: {api: Api; me: Me; onMessage: (m:
               {(Object.keys(ROLE_NAMES) as Role[]).map(r => <option key={r} value={r}>{ROLE_NAMES[r]}</option>)}</select></label>
             <button type="submit">Add</button>
           </form>
+        </section>
+      )}
+      {admin && tokens && (
+        <section aria-label="enrolled phones">
+          <h2>Enrolled phones</h2>
+          <p>Phones set up with Stephania Connect get a LAN access token. Revoke the token of a lost or sold phone; it stops working at once.</p>
+          {tokens.length === 0 ? <p>No enrolled phones.</p> : (
+            <table>
+              <thead><tr><th>Token</th><th>Enrolled</th><th/></tr></thead>
+              <tbody>
+                {tokens.map(t => (
+                  <tr key={t.id} data-testid={'token-' + t.id}>
+                    <td>{t.id}{t.current ? ' (this connection)' : ''}</td>
+                    <td>{new Date(t.created_unix * 1000).toLocaleString()}</td>
+                    <td><button aria-label={'revoke ' + t.id} onClick={() => revoke(() => api.revokeLanToken(t.id), 'Token revoked')}>Revoke</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {tokens.length > 0 && (
+            <button onClick={() => revoke(() => api.revokeAllLanTokens(tokens.some(t => t.current)), 'Tokens revoked')}>
+              {tokens.some(t => t.current) ? 'Revoke all other phones' : 'Revoke all'}
+            </button>
+          )}
         </section>
       )}
     </div>
