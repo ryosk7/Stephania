@@ -1,12 +1,15 @@
 #!/usr/sbin/nft -f
 # Installed as /etc/nftables.conf (nftables.service). The LAN-only services
 # are accepted only from private, link-local and loopback addresses:
-# maintenance SSH (tcp 22, docs/MAINTENANCE.md), the management plane's
-# TLS listener (tcp 9443, Studio, Connect and the API) and the phone media
-# port (udp 40100, ICE/DTLS/SRTP, docs/PHONE.md). On a network that hands
-# out public addresses they are therefore unreachable, from the internet
-# and from that network alike. Everything else keeps the default accept
-# policy (mDNS, DHCP, ICMP, outbound replies).
+# the management plane's TLS listener (tcp 9443, Studio, Connect and the
+# API) and the phone media port (udp 40100, ICE/DTLS/SRTP, docs/PHONE.md).
+# Maintenance SSH (tcp 22, docs/MAINTENANCE.md) is narrower: private
+# addresses and IPv4 link-local only, never loopback (only the device
+# itself connects from there) and not IPv6 link-local (a certificate's
+# source-address cannot match a scoped peer). On a network that hands out
+# public addresses these ports are therefore unreachable, from the
+# internet and from that network alike. Everything else keeps the default
+# accept policy (mDNS, DHCP, ICMP, outbound replies).
 flush ruleset
 
 table inet stephania {
@@ -18,11 +21,22 @@ table inet stephania {
     type ipv6_addr; flags interval
     elements = { fc00::/7, fe80::/10, ::1/128 }
   }
+  set ssh4 {
+    type ipv4_addr; flags interval
+    elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 }
+  }
+  set ssh6 {
+    type ipv6_addr; flags interval
+    elements = { fc00::/7 }
+  }
   chain input {
     type filter hook input priority filter; policy accept;
-    tcp dport { 22, 9443 } ip saddr @lan4 accept
-    tcp dport { 22, 9443 } ip6 saddr @lan6 accept
-    tcp dport { 22, 9443 } drop
+    tcp dport 22 ip saddr @ssh4 accept
+    tcp dport 22 ip6 saddr @ssh6 accept
+    tcp dport 22 drop
+    tcp dport 9443 ip saddr @lan4 accept
+    tcp dport 9443 ip6 saddr @lan6 accept
+    tcp dport 9443 drop
     udp dport 40100 ip saddr @lan4 accept
     udp dport 40100 ip6 saddr @lan6 accept
     udp dport 40100 drop
