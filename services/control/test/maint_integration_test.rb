@@ -12,6 +12,7 @@ class MaintIntegrationTest < Minitest::Test
   include Rack::Test::Methods
 
   TOKEN = "i" * 32
+  ISSUED = "t3b_#{"7" * 64}"
 
   def app = Control
 
@@ -33,12 +34,21 @@ class MaintIntegrationTest < Minitest::Test
     Control.configure_storage(":memory:")
     Control.token = TOKEN
     Control.maint = EngineClient.new(socket_path: @socket, timeout: 15.0, max_connections: 2)
-    header "Host", "localhost"
+    # A LAN client (TLS listener, certified Host, enrolled owner token):
+    # stephania-maint refuses loopback and the device's own addresses
+    # (192.168.1.9 in endpoint.json).
+    File.write(File.join(pki, "tokens.json"), JSON.generate(tokens: [{id: "it", sha256: OpenSSL::Digest::SHA256.hexdigest(ISSUED)}]))
+    Control.lan = LanAccess.new(pki_dir: pki, tokens_file: File.join(pki, "tokens.json"))
     header "Content-Type", "application/json"
-    header "Authorization", "Bearer #{TOKEN}"
+    header "Authorization", "Bearer #{ISSUED}"
+    env "REMOTE_ADDR", "192.168.1.20"
+    env "HTTPS", "on"
+    env "rack.url_scheme", "https"
+    env "HTTP_HOST", "stephania-it.local"
   end
 
   def teardown
+    Control.lan = LanAccess.new(pki_dir: nil, tokens_file: nil)
     if @pid
       Process.kill("TERM", @pid)
       Process.wait(@pid)
@@ -78,7 +88,7 @@ class MaintIntegrationTest < Minitest::Test
     assert_equal 200, last_response.status, last_response.body
     assert body["certificate"].start_with?("ssh-ed25519-cert-v01@openssh.com ")
     assert body["host_ca"].start_with?("ssh-ed25519 ")
-    assert_equal({"user" => "maint", "host" => "localhost", "port" => 22}, body.slice("user", "host", "port"))
+    assert_equal({"user" => "maint", "host" => "stephania-it.local", "port" => 22}, body.slice("user", "host", "port"))
     assert File.read(File.join(@dir, "maint", "ssh_host_ed25519_key-cert.pub")).start_with?("ssh-ed25519-cert-v01@openssh.com ")
 
     delete "/api/v1/maintenance/window"
@@ -88,5 +98,20 @@ class MaintIntegrationTest < Minitest::Test
     log = File.read(@log)
     assert_includes log, '"event":"maintenance.certificate_issued"'
     assert_includes log, '"actor":"owner"'
+  end
+
+  def test_loopback_and_the_device_itself_are_refused
+    ["127.0.0.1", "::1", "192.168.1.9"].each do |addr|
+      post "/api/v1/maintenance/window", JSON.generate(code: code), {"REMOTE_ADDR" => addr}
+      assert_equal [422, "invalid_params"], [last_response.status, body.dig("error", "code")], addr
+    end
+    post "/api/v1/maintenance/window", JSON.generate(code: code)
+    assert_equal 201, last_response.status, last_response.body
+    window = body
+    post "/api/v1/maintenance/certificate", JSON.generate(window_id: window["window_id"], public_key: ssh_public_key), {"REMOTE_ADDR" => "192.168.1.30"}
+    assert_equal [403, "not_window_opener"], [last_response.status, body.dig("error", "code")]
+    post "/api/v1/maintenance/certificate", JSON.generate(window_id: window["window_id"], public_key: ssh_public_key), {"REMOTE_ADDR" => "127.0.0.1"}
+    assert_equal [422, "invalid_params"], [last_response.status, body.dig("error", "code")]
+    assert File.file?(File.join(@dir, "maint", "revoked.krl"))
   end
 end
