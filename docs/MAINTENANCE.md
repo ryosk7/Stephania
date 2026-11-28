@@ -47,7 +47,7 @@ access, an audit trail), cut down to one device on a LAN with no proxy.
 - The SSH port is closed unless a window is open; it only accepts LAN
   addresses.
 - Every window and certificate is attributable (who, from where, when).
-- A factory reset revokes everything.
+- A factory reset revokes everything (docs/AUTH.md, "Factory reset").
 
 ## Non-goals (for now)
 
@@ -88,7 +88,8 @@ access, so that a compromise of the control plane alone cannot.
 - State in `/var/lib/stephania/maint` (0700): the SSH **user CA** and
   **host CA** (Ed25519), the sshd host key and its host certificate, the
   OTP secret, the KRL, and the window state. Created on first boot and
-  on factory reset, like the TLS device CA (`stephania-pki`).
+  again after a factory reset (which empties the directory), like the TLS
+  device CA (`stephania-pki`).
 - Unix socket `/run/stephania-maint/maint.sock`, group `stephania-control`
   (0660), JSON requests like the engine IPC (`contracts/` gets a schema).
 - Starts and stops `stephania-sshd.service` through systemd D-Bus. A polkit
@@ -428,8 +429,10 @@ timer).
 
 Not in `steph` on purpose: Wi-Fi changes, accounts, tokens and factory
 reset. They stay with the owner-authenticated paths (Connect over BLE,
-the Studio, the physical reset button), so a maintenance window cannot
-take over the device.
+the Studio, the factory reset by a file on the card's SELECTOR partition),
+so a maintenance window cannot take over the device. (The `maint` user
+cannot write the SELECTOR partition; a root window can, but root already
+controls the device.)
 
 `ops.sock` operations: `ops.restart {unit, actor, force}`,
 `ops.reboot {actor, force}`, `ops.update_apply {path, actor, force}`,
@@ -456,8 +459,11 @@ broker can read.
   its sessions.
 - `stephania-maint` can add a certificate serial or key to the KRL
   (`revoked.krl`) for the rest of its validity.
-- Factory reset deletes `/var/lib/stephania/maint`: new CAs, new OTP
-  secret, new host key. Old pins in `stephctl` and Connect stop working.
+- Factory reset (docs/AUTH.md) empties `/var/lib/stephania/maint` before
+  stephania-maint starts: new CAs, new OTP secret, new host key, no KRL or
+  window. It also deletes the Studio accounts and sessions and the device
+  PKI, so old pins in `stephctl` and Connect stop working and the new
+  owner enrolls again.
 
 ## Threats considered
 

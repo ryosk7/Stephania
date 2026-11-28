@@ -12,10 +12,28 @@
 //! `authenticated` says whether `peer` has completed a claim or an
 //! owner-authenticated operation on this link; the adapter lets other
 //! centrals hold the single-central gate only briefly.
-//! `gatt.disconnect {peer}` drops that peer's partial transfer. Physical reset is intentionally not
-//! reachable over the socket; it will come from the GPIO handler.
+//! `gatt.disconnect {peer}` drops that peer's partial transfer. Factory reset
+//! is intentionally not reachable over the socket: it needs physical
+//! confirmation, a `factory-reset` file the owner puts on the card's SELECTOR
+//! partition, and runs at boot as `stephania-provision factory-reset`
+//! (stephania-factory-reset.service, crate::factory_reset) before this
+//! service starts.
 #[cfg(unix)]
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("factory-reset") {
+        let plan = stephania::factory_reset::ResetPlan::device_defaults(|k| std::env::var(k).ok());
+        match plan.run() {
+            Ok(stephania::factory_reset::Outcome::NotRequested) => eprintln!("stephania-provision: no factory reset requested"),
+            Ok(stephania::factory_reset::Outcome::Reset { removed }) => {
+                eprintln!("stephania-provision: factory reset done ({removed} entries removed); the device is unclaimed");
+            }
+            Err(e) => {
+                eprintln!("stephania-provision: factory reset failed: {e}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if let Err(e) = unix::run() {
         eprintln!("stephania-provision: {e}");
         std::process::exit(2);
@@ -66,7 +84,7 @@ mod unix {
         let store = FileOwnershipStore { path: credentials.join("ownership.json") };
         let state = store.load();
         // The first phone to claim an unclaimed device owns it (protocol v3);
-        // re-flashing the card is what resets ownership.
+        // a factory reset at boot (or re-flashing the card) resets ownership.
         let ownership = OwnershipManager::new(state);
         eprintln!("stephania-provision: ownership {}", ownership.reported_state());
         // LAN enrollment (management.enroll): endpoint from stephania-pki, token

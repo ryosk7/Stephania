@@ -82,7 +82,10 @@ after reboot within 60 s of AP availability.
 2. Browser on a laptop with the device CA installed; verify no warning,
    name constraints visible in the certificate viewer.
 3. mDNS resolution on iOS, Android, macOS, Windows on the venue network.
-4. Factory reset (physical button): previously issued token rejected.
+4. Factory reset (empty `factory-reset` file on the SELECTOR partition,
+   docs/AUTH.md): previously issued token, Studio account and camera
+   credential rejected; new CA; device claimable again; a token revoked
+   in the Studio is rejected before the reset too.
 **Pass:** all connections verified against the pinned CA; revoked token
 gets 401.
 
