@@ -41,7 +41,10 @@ check "control API answers on loopback with the bootstrap token" \
 check "control reaches the engine over IPC" \
   curl -fsS -H "Authorization: Bearer $STEPHANIA_CONTROL_TOKEN" http://127.0.0.1:9292/api/v1/status
 check "Studio is served by the control plane" sh -c 'curl -fsS http://127.0.0.1:9292/ | grep -q "<div id=\"root\""'
-check "control's TMPDIR is on the data partition, not the RAM-backed /tmp" sh -c 'd=/var/lib/stephania/control-tmp; [ "$(stat -c %U:%a "$d")" = stephania-control:700 ] && [ "$(findmnt -n -o SOURCE -T "$d")" = "$(findmnt -n -o SOURCE -T /var/lib/stephania)" ] && tr "\0" "\n" </proc/"$(systemctl show -p MainPID --value stephania-control)"/environ | grep -qx "TMPDIR=$d"'
+tmpd=/var/lib/stephania/control-tmp
+check "control's TMPDIR exists, owned by stephania-control, mode 0700 ($(stat -c %U:%a "$tmpd" 2>&1))" sh -c "[ \"\$(stat -c %U:%a $tmpd)\" = stephania-control:700 ]"
+check "control's TMPDIR is on the data partition ($(findmnt -n -o SOURCE -T "$tmpd" 2>&1) vs $(findmnt -n -o SOURCE -T /var/lib/stephania 2>&1))" sh -c "[ \"\$(findmnt -n -o SOURCE -T $tmpd)\" = \"\$(findmnt -n -o SOURCE -T /var/lib/stephania)\" ]"
+check "control runs with TMPDIR=$tmpd ($(systemctl show -p Environment --value stephania-control 2>&1 | tr ' ' '\n' | grep TMPDIR))" sh -c "systemctl show -p Environment --value stephania-control | tr ' ' '\n' | grep -qx TMPDIR=$tmpd"
 check "phone service answers through the control plane" sh -c "curl -fsS -H 'Authorization: Bearer $STEPHANIA_CONTROL_TOKEN' http://127.0.0.1:9292/api/v1/cameras/session | grep -q '\"state\":\"none\"'"
 check "engine ingest socket for phone media exists" test -S /run/stephania/media.sock
 check "engine health via stephania-bootctl" env STEPHANIA_HEALTH_ATTEMPTS=30 /usr/local/bin/stephania-bootctl health
