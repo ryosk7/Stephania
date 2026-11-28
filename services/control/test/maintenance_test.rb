@@ -165,8 +165,7 @@ class MaintenanceTest < Minitest::Test
 
   def test_certificates_are_requested_for_the_signed_in_account
     login_as("alice", "admin")
-    post "/api/v1/maintenance/certificate", JSON.generate(window_id: WINDOW["window_id"], public_key: "ssh-ed25519 AAAA laptop"),
-      {"REMOTE_ADDR" => "192.168.1.20"}
+    post "/api/v1/maintenance/certificate", JSON.generate(window_id: WINDOW["window_id"], public_key: "ssh-ed25519 AAAA laptop")
     assert_equal 200, last_response.status, last_response.body
     assert_equal "alice", requests.last.dig("params", "actor")
     post "/api/v1/maintenance/certificate", JSON.generate(window_id: "1111111111111111", public_key: "ssh-ed25519 AAAA laptop")
@@ -192,8 +191,8 @@ class MaintenanceTest < Minitest::Test
     assert_equal 201, last_response.status
     assert_equal "maintenance.window_opened", published.last[0]
     refute published.last[1].key?(:window_id)
-    post "/api/v1/maintenance/certificate", JSON.generate(window_id: WINDOW["window_id"], public_key: "ssh-ed25519 AAAA laptop"),
-      {"REMOTE_ADDR" => "192.168.1.20"}
+    post "/api/v1/maintenance/certificate", JSON.generate(window_id: WINDOW["window_id"], public_key: "ssh-ed25519 AAAA laptop"), lan_env
+    assert_equal 200, last_response.status, last_response.body
     assert_equal ["maintenance.certificate_issued", {actor: "owner", serial: 3, valid_before: 400, client_addr: "192.168.1.20"}], published.last
   ensure
     hub.singleton_class.send(:remove_method, :publish) if hub&.singleton_class&.method_defined?(:publish, false)
