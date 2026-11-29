@@ -19,6 +19,7 @@ fail() { echo "FAIL $*"; for f in "$work"/*.log; do echo "--- $f"; cat "$f"; don
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 loop=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 export STEPHANIA_PKI_DIR=$work/pki
+python3 "$root/tests/ble/protocol.py" || fail "shared Python claim transcript (tests/ble/protocol.py) against the vectors"
 mkdir -p "$work/tokens" "$work/cred"
 
 set +e; "$target/stephania-pki" ensure --test-loopback --host stephania-ci --ip 127.0.0.1 --ip 8.8.8.8 --port "$port" >"$work/pki.json"; rc=$?; set -e

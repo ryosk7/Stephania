@@ -49,7 +49,25 @@ check "phone service answers through the control plane" sh -c "curl -fsS -H 'Aut
 check "engine ingest socket for phone media exists" test -S /run/stephania/media.sock
 check "engine health via stephania-bootctl" env STEPHANIA_HEALTH_ATTEMPTS=30 /usr/local/bin/stephania-bootctl health
 check "device PKI published an endpoint" test -s /var/lib/stephania/pki/endpoint.json
-check "device CA served at /ca.pem" sh -c "curl -fsS --cacert /var/lib/stephania/pki/ca.pem --resolve $(hostname).local:9443:127.0.0.1 https://$(hostname).local:9443/ca.pem | cmp -s - /var/lib/stephania/pki/ca.pem"
+# Two chains (docs/AUTH.md): by name (SNI) the PC CA's, by address the
+# pinned device CA's. /ca.pem is the PC CA, /device-ca.pem the pinned one.
+pki=/var/lib/stephania/pki
+check "PC CA served at /ca.pem over the name, verified by the PC CA" sh -c "curl -fsS --cacert $pki/pc-ca.pem --resolve $(hostname).local:9443:127.0.0.1 https://$(hostname).local:9443/ca.pem | cmp -s - $pki/pc-ca.pem"
+# Without SNI (a connection by address) the server sends the pinned chain.
+root_sha() { openssl s_client -connect 127.0.0.1:9443 "$@" -showcerts </dev/null 2>/dev/null | awk '/BEGIN CERT/{c=""} {c=c $0 "\n"} /END CERT/{last=c} END{printf "%s", last}' | openssl x509 -outform der 2>/dev/null | sha256sum | cut -d' ' -f1; }
+der_sha() { openssl x509 -in "$1" -outform der | sha256sum | cut -d' ' -f1; }
+nosni=$(root_sha -noservername)
+byname=$(root_sha -servername "$(hostname).local")
+check "no SNI gets the pinned chain, the device name the PC chain" sh -c "[ '$nosni' = '$(der_sha $pki/ca.pem)' ] && [ '$byname' = '$(der_sha $pki/pc-ca.pem)' ]"
+devip=$(sed -n 's/.*"ips":\["\([^"]*\)".*/\1/p' $pki/endpoint.json)
+case $devip in *:*) devurl="[$devip]" ;; *) devurl=$devip ;; esac
+if [ -n "$devip" ]; then
+  check "pinned CA served at /device-ca.pem over $devip, verified by the pinned CA" sh -c "curl -fsS --cacert $pki/ca.pem --connect-to ::127.0.0.1:9443 https://$devurl:9443/device-ca.pem | cmp -s - $pki/ca.pem"
+  check "the PC CA does not verify a connection by address" sh -c "! curl -fsS -o /dev/null --cacert $pki/pc-ca.pem --connect-to ::127.0.0.1:9443 https://$devurl:9443/ca.pem 2>/dev/null"
+else
+  info "no certified address in endpoint.json; address checks skipped"
+fi
+check "the pinned CA does not verify the device name" sh -c "! curl -fsS -o /dev/null --cacert $pki/ca.pem --resolve $(hostname).local:9443:127.0.0.1 https://$(hostname).local:9443/ca.pem 2>/dev/null"
 host=$(hostname)
 check "per-device host name kept on data" sh -c "echo '$host' | grep -qE '^stephania-[0-9a-f]{4}$' && grep -qx '$host' /data/stephania/config/hostname"
 check "device certificate names the host" grep -q "\"host\":\"$host.local\"" /var/lib/stephania/pki/endpoint.json
@@ -142,8 +160,12 @@ rm -rf "$mk"
 for i in $(seq 30); do avahi-browse -rpt _stephania._tcp 2>/dev/null | grep -q '^=.*;9443;' && break; sleep 1; done
 check "mDNS publishes _stephania._tcp on 9443" sh -c "avahi-browse -rpt _stephania._tcp | grep -q '^=.*;9443;'"
 check "mDNS resolves the host name" avahi-resolve -4 -n "$host.local"
-code=$(curl -s -o /dev/null -w '%{http_code}' --cacert /var/lib/stephania/pki/ca.pem --resolve "$host.local:9443:127.0.0.1" "https://$host.local:9443/api/v1/capabilities")
-[ "$code" = 401 ] && ok "LAN TLS listener verifies against the device CA and requires an issued token" || bad "LAN TLS listener ($code)"
+code=$(curl -s -o /dev/null -w '%{http_code}' --cacert /var/lib/stephania/pki/pc-ca.pem --resolve "$host.local:9443:127.0.0.1" "https://$host.local:9443/api/v1/capabilities")
+[ "$code" = 401 ] && ok "LAN TLS listener by name verifies against the PC CA and requires an issued token" || bad "LAN TLS listener by name ($code)"
+if [ -n "$devip" ]; then
+  code=$(curl -s -o /dev/null -w '%{http_code}' --cacert /var/lib/stephania/pki/ca.pem --connect-to ::127.0.0.1:9443 "https://$devurl:9443/api/v1/capabilities")
+  [ "$code" = 401 ] && ok "LAN TLS listener by address verifies against the pinned CA and requires an issued token" || bad "LAN TLS listener by address ($code)"
+fi
 info "rauc: $(rauc status 2>&1 | head -3 | tr '\n' ' ')"
 if [ "$fails" != 0 ]; then
   info "control: $(systemctl show -p ActiveState,SubState,NRestarts stephania-control | tr '\n' ' ')"

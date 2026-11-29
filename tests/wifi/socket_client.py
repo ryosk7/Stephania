@@ -4,22 +4,18 @@ Used by tests/wifi/run-nm-e2e.sh against the real NetworkManager backend.
 Usage: socket_client.py <socket> <ssid> <good-psk> <wpa3-ssid> <wpa3-psk>
 The environment also has an open access point named <ssid> (an evil twin).
 """
-import hashlib
-import hmac
 import json
 import socket
 import struct
 import sys
+from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ble"))
+from protocol import Claim, mac  # noqa: E402  (shared claim transcript)
 
 sock_path, ssid, good_psk, sae_ssid, sae_psk = sys.argv[1:6]
-
-
-def mac(key, *parts):
-    return hmac.new(key, b"".join(struct.pack(">I", len(p)) + p for p in parts), hashlib.sha256).digest()
 
 
 def check(cond, message):
@@ -62,15 +58,10 @@ def rpc(body):
 
 def claim(owner_id):
     """Protocol v3: the first claim wins; X25519 gives both sides the owner key."""
-    c = rpc({"op": "pairing.challenge"})
-    nonce, device_key = bytes.fromhex(c["nonce"]), bytes.fromhex(c["device_key"])
-    private = X25519PrivateKey.generate()
-    phone_key = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    shared = private.exchange(X25519PublicKey.from_public_bytes(device_key))
-    key = mac(shared, b"stephania-owner-key-v2", nonce, owner_id, device_key, phone_key)
-    r = rpc({"op": "pairing.claim", "owner_id": owner_id.decode(), "phone_key": phone_key.hex()})
-    check(r == {"state": "CLAIMED", "confirm": mac(key, b"stephania-claim-confirm-v1", nonce).hex()}, "claimed; both sides derived the same owner key")
-    return key
+    c = Claim(rpc({"op": "pairing.challenge"}), owner_id)
+    problems = c.check(rpc(c.request()))
+    check(not problems, f"claimed; both sides derived the same owner key and blink code {problems}")
+    return c.key
 
 
 key = claim(b"nm-ci")

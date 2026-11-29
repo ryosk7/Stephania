@@ -6,23 +6,19 @@ Usage: lan_enroll.py <provision.sock> <tls-port> <out-dir>
 Writes <out-dir>/token, <out-dir>/pinned-ca.sha256 and <out-dir>/pc-ca.sha256.
 """
 import hashlib
-import hmac
 import json
 import socket
 import ssl
 import struct
 import sys
-import http.client
+from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/ble"))
+from protocol import Claim, mac  # noqa: E402  (shared claim transcript)
 
 sock_path, port, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-
-
-def mac(key, *parts):
-    return hmac.new(key, b"".join(struct.pack(">I", len(p)) + p for p in parts), hashlib.sha256).digest()
 
 
 def check(cond, message):
@@ -66,17 +62,10 @@ def rpc(body, mid=None):
 
 def claim(owner_id):
     """Protocol v3: the first claim wins; X25519 gives both sides the owner key."""
-    c = rpc({"op": "pairing.challenge"})
-    nonce, device_key = bytes.fromhex(c["nonce"]), bytes.fromhex(c["device_key"])
-    private = X25519PrivateKey.generate()
-    phone_key = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    shared = private.exchange(X25519PublicKey.from_public_bytes(device_key))
-    key = mac(shared, b"stephania-owner-key-v2", nonce, owner_id, device_key, phone_key)
-    r = rpc({"op": "pairing.claim", "owner_id": owner_id.decode(), "phone_key": phone_key.hex()})
-    check(r.get("state") == "CLAIMED" and r.get("confirm") == mac(key, b"stephania-claim-confirm-v1", nonce).hex(), "claimed; both sides derived the same owner key")
-    salt = bytes.fromhex(r["led_salt"])
-    check(mac(salt, b"stephania-led-commit-v1").hex() == c["led_commit"], "LED salt matches the commitment in the challenge")
-    return key
+    c = Claim(rpc({"op": "pairing.challenge"}), owner_id)
+    problems = c.check(rpc(c.request()))
+    check(not problems, f"claimed; both sides derived the same owner key and blink code {problems}")
+    return c.key
 
 
 key = claim(b"lan-ci")

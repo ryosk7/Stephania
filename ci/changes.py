@@ -48,7 +48,7 @@ RULES = [
     # Provisioning, BLE, Wi-Fi, LAN trust
     ("src/provisioning*", ["rust", "provisioning", "mobile", "ble", "wifi", "lan"]), ("src/bin/stephania-provision.rs", ["rust", "provisioning", "mobile", "ble", "wifi", "lan"]),
     ("src/led.rs", ["rust", "provisioning", "mobile", "ble"]), ("src/nm*.rs", ["rust", "wifi"]), ("tests/wifi/*", ["wifi"]),
-    ("services/ble/*", ["ble"]), ("tests/ble/*", ["ble"]), ("os/bluez/*", ["ble", "os"]),
+    ("services/ble/*", ["ble"]), ("tests/ble/protocol.py", ["ble", "wifi", "lan"]), ("tests/ble/*", ["ble"]), ("os/bluez/*", ["ble", "os"]),
     ("packages/*", ["provisioning", "mobile"]), ("apps/mobile/*", ["mobile"]),
     # Native code and anything that changes the native projects (prebuild).
     ("apps/mobile/modules/*", ["mobile", "mobile_native"]), ("apps/mobile/app.json", ["mobile", "mobile_native"]),
