@@ -136,3 +136,12 @@ reproducibility of the whole image is **not** verified: the Debian / Raspberry P
 packages are fetched at build time (the archive moves) and native gem
 builds are not checked for determinism. Pin a snapshot mirror
 (`STEPHANIA_IMAGE_MIRROR`) and rebuild twice to evaluate it.
+
+## Known issues in earlier releases
+
+- **v0.2.0 and earlier:** the update bundle carried slot A's boot image for
+  both slots, so an A/B update booted the old root file system and rolled
+  back. These bundles also fail the current `os/release/verify.sh`, which
+  checks that each slot's command line names its own slot. Devices on
+  v0.2.0 cannot update themselves to a fixed release; install v0.2.1 or
+  later from the release ZIP with the RAM installer (docs/INSTALL.md).
