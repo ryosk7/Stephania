@@ -46,7 +46,9 @@ PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictAddressFamilies=AF_UNIX
+# AF_NETLINK (read-only use): getifaddrs, so an enrollment right after a
+# Wi-Fi join can wait for the new address to be certified.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=true
 LockPersonality=true
 CapabilityBoundingSet=

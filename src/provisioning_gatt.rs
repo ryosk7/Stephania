@@ -183,6 +183,13 @@ pub struct RpcService<N: NetworkBackend, S: OwnershipStore> {
     management: Option<Management>,
     /// Shows the claim's blink code (crate::led).
     indicator: Box<dyn crate::led::Indicator>,
+    /// See [`RpcService::with_address_wait`].
+    address_wait: Option<AddressWait>,
+}
+
+struct AddressWait {
+    addresses: Box<dyn Fn() -> Vec<std::net::IpAddr> + Send>,
+    timeout: Duration,
 }
 
 /// LAN management enrollment: where the device PKI publishes its endpoint
@@ -263,6 +270,7 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
             firmware: env!("CARGO_PKG_VERSION").into(),
             management: None,
             indicator: Box::new(crate::led::NoLed),
+            address_wait: None,
         }
     }
 
@@ -276,8 +284,35 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
         self
     }
 
+    /// Lets management.enroll wait (at most `timeout`) until the published
+    /// endpoint certifies every current private IPv4 address `addresses`
+    /// reports. A Wi-Fi join over BLE is followed at once by the enroll, and
+    /// stephania-pki only adds the new address a moment later (started by
+    /// the NetworkManager dispatcher, os/networkmanager/50-stephania-pki).
+    /// Without the wait the phone would get only `<host>.local` and no
+    /// address URL to fall back to where mDNS does not pass.
+    pub fn with_address_wait(mut self, addresses: Box<dyn Fn() -> Vec<std::net::IpAddr> + Send>, timeout: Duration) -> Self {
+        self.address_wait = Some(AddressWait { addresses, timeout });
+        self
+    }
+
     fn endpoint(&self) -> Option<crate::pki::Endpoint> {
         self.management.as_ref().and_then(|m| crate::pki::Endpoint::load(&m.pki_dir))
+    }
+
+    /// The endpoint for an enrollment: once it lists the current addresses,
+    /// or whatever is published when the wait runs out (never an error of
+    /// its own: the name URL still works where mDNS does).
+    fn endpoint_for_enroll(&self) -> Option<crate::pki::Endpoint> {
+        let Some(w) = &self.address_wait else { return self.endpoint() };
+        let deadline = Instant::now() + w.timeout;
+        loop {
+            let endpoint = self.endpoint();
+            let wanted: Vec<_> = (w.addresses)().into_iter().filter(|ip| ip.is_ipv4() && crate::pki::certifiable(ip)).collect();
+            let listed = endpoint.as_ref().is_some_and(|e| wanted.iter().all(|ip| e.ips.contains(ip)));
+            if listed || Instant::now() >= deadline { return endpoint; }
+            std::thread::sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
+        }
     }
 
     pub fn ownership(&self) -> &Ownership { self.ownership.state() }
@@ -449,7 +484,7 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                 let proof = hex_field::<32>(&req, "proof")?;
                 let nonce = self.authorize(peer, "management.enroll", b"", &proof, now)?;
                 let key = *self.ownership.owner_key().ok_or(RpcError("not_owner"))?;
-                let endpoint = self.endpoint().ok_or(RpcError("management_unavailable"))?;
+                let endpoint = self.endpoint_for_enroll().ok_or(RpcError("management_unavailable"))?;
                 let tokens = &self.management.as_ref().ok_or(RpcError("management_unavailable"))?.tokens;
                 let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let otp = self.management.as_ref().and_then(|m| m.otp.clone());
@@ -959,6 +994,66 @@ mod tests {
         s.physical_reset().unwrap();
         assert_eq!(tokens.count(), 0);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Enroll on a service whose PKI certifies `published`, while the
+    /// interfaces report `current`; returns the sealed URLs and the time taken.
+    fn enroll_urls(tag: &str, current: Vec<std::net::IpAddr>, reissue_after: Option<u32>, timeout: Duration) -> (Value, Duration) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let dir = std::env::temp_dir().join(format!("stephania-enroll-wait-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pki = dir.join("pki");
+        crate::pki::ensure(&pki, "stephania", &["192.168.0.9".parse().unwrap()], 9443, std::time::SystemTime::now()).unwrap();
+        // Stands in for stephania-pki started by the dispatcher: after a few
+        // polls it certifies the current addresses.
+        let calls = AtomicU32::new(0);
+        let (pki2, cur2) = (pki.clone(), current.clone());
+        let addresses = Box::new(move || {
+            if reissue_after == Some(calls.fetch_add(1, Ordering::SeqCst)) {
+                crate::pki::ensure(&pki2, "stephania", &cur2, 9443, std::time::SystemTime::now()).unwrap();
+            }
+            cur2.clone()
+        });
+        let mut s = svc(FakeNetwork::default())
+            .with_management(Management { pki_dir: pki, tokens: TokenStore { path: dir.join("tokens.json") }, otp: None })
+            .with_address_wait(addresses, timeout);
+        let mut phone = Phone::new("aa:bb");
+        let now = Instant::now();
+        let key = phone.claim(&mut s, now);
+        let n = phone.nonce(&mut s, now);
+        let proof = operation_proof(&key, &n, "management.enroll", b"");
+        let started = Instant::now();
+        let r = phone.send(&mut s, json!({"op":"management.enroll","proof":hex(&proof)}), now);
+        let took = started.elapsed();
+        let sealed = crate::provisioning::unhex_vec(r["sealed"].as_str().unwrap()).unwrap();
+        let plain: Value = serde_json::from_slice(&open(&key, &n, "management.enroll", &sealed).unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        (plain["urls"].clone(), took)
+    }
+
+    #[test]
+    fn enroll_waits_for_the_new_address_to_be_certified() {
+        // Just joined Wi-Fi: 10.0.0.5 is not certified yet; the refresh lands
+        // on the third poll and the enrollment carries its URL.
+        let current = vec!["10.0.0.5".parse().unwrap(), "fe80::1".parse().unwrap()];
+        let (urls, took) = enroll_urls("lands", current, Some(2), Duration::from_secs(5));
+        assert_eq!(urls, json!(["https://stephania.local:9443/", "https://10.0.0.5:9443/"]));
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    }
+
+    #[test]
+    fn enroll_does_not_wait_when_the_addresses_are_listed() {
+        let (urls, took) = enroll_urls("listed", vec!["192.168.0.9".parse().unwrap(), "8.8.8.8".parse().unwrap()], None, Duration::from_secs(5));
+        assert_eq!(urls, json!(["https://stephania.local:9443/", "https://192.168.0.9:9443/"]));
+        assert!(took < Duration::from_millis(150), "{took:?}");
+    }
+
+    #[test]
+    fn enroll_answers_with_what_is_published_when_the_refresh_is_late() {
+        let (urls, took) = enroll_urls("late", vec!["10.0.0.5".parse().unwrap()], None, Duration::from_millis(400));
+        assert_eq!(urls, json!(["https://stephania.local:9443/", "https://192.168.0.9:9443/"]));
+        assert!(took >= Duration::from_millis(400), "{took:?}");
     }
 
 }

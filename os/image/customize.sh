@@ -98,6 +98,10 @@ install -d "$r/data" "$r/boot/selector" "$r/var/lib/stephania" "$r/overlay" "$r/
 ln -sf /data/stephania/config/control.env "$r/etc/stephania/control.env"
 install -m 0644 "$repo/os/image/stephania-firstboot.service" "$repo/os/image/stephania-qemu-smoke.service" "$repo/os/image/stephania-hostname.service" "$r/etc/systemd/system/"
 install -D -m 0644 "$repo/os/avahi/stephania.service" "$r/etc/avahi/services/stephania.service"
+# New address (Wi-Fi join, DHCP change) → stephania-pki at once, so enrollments
+# carry an address URL besides <host>.local (os/networkmanager/50-stephania-pki).
+# NetworkManager runs only root-owned scripts that others cannot write.
+install -D -m 0755 -o root -g root "$repo/os/networkmanager/50-stephania-pki" "$r/etc/NetworkManager/dispatcher.d/50-stephania-pki"
 # Control code location used by stephania-control.service.
 sed -i 's#^WorkingDirectory=.*#WorkingDirectory=/opt/stephania/control#' "$r/etc/systemd/system/stephania-control.service"
 sed -i 's#^ExecStart=/usr/bin/bundle#ExecStart=/usr/local/bin/bundle#' "$r/etc/systemd/system/stephania-control.service"

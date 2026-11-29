@@ -46,6 +46,10 @@ r="$d/rootfs"
 awk -F'\t' '$1 == "systemd-timesyncd" {found=1} END {exit !found}' "$d/dpkg.tsv" || fail "systemd-timesyncd not installed"
 ls "$r/etc/systemd/system/"*.wants/systemd-timesyncd.service >/dev/null 2>&1 || fail "systemd-timesyncd not enabled"
 echo "PASS stephania-ble and systemd-timesyncd installed and enabled"
+# A new address re-runs stephania-pki at once (enrollment address URLs).
+dsp="$r/etc/NetworkManager/dispatcher.d/50-stephania-pki"
+[ -x "$dsp" ] && [ "$(stat -c '%u %a' "$dsp")" = "0 755" ] || fail "NetworkManager dispatcher script for stephania-pki missing or not root-owned 0755"
+echo "PASS NetworkManager dispatcher re-runs stephania-pki on address changes"
 # Wi-Fi: brcmfmac asks for the board-specific files first. They are symlinks
 # into cypress/ and, for the .bin, through /etc/alternatives, so resolve them
 # inside the image rather than on the build host.

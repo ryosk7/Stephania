@@ -203,7 +203,18 @@ address URLs. The leaf must validate with that CA as the only anchor
 redirects are not used. It tries the device's URLs in order (name, then
 addresses) and never falls back to weaker trust. A phone enrolled before
 the PC CA existed has only `ca_sha256`; its name URL then fails the pin
-and it uses the addresses, with its pin unchanged. `stephctl` sends no SNI,
+and it uses the addresses, with its pin unchanged.
+
+The address URLs are what the device PKI certified when the phone enrolled.
+A new address (a Wi-Fi join, a DHCP change) re-runs stephania-pki at once
+through a NetworkManager dispatcher script
+(`os/networkmanager/50-stephania-pki`), not only on its 5-minute timer, and
+`management.enroll` waits up to 8 s until every current private IPv4
+address is certified. So an enrollment right after a Wi-Fi join over BLE
+carries the new address, and the phone has a URL that works where mDNS
+does not pass. If the refresh is late, the enrollment carries what is
+published. The phone keeps the URLs from its enrollment, so an address
+the device gets later is not known to it. `stephctl` sends no SNI,
 so it always gets the device CA chain, which it pins after comparing the
 fingerprint of `GET /device-ca.pem` with Connect's maintenance screen.
 
