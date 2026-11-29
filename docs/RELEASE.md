@@ -145,6 +145,11 @@ builds are not checked for determinism. Pin a snapshot mirror
   checks that each slot's command line names its own slot. Devices on
   v0.2.0 cannot update themselves to a fixed release; install v0.2.1 or
   later from the release ZIP with the RAM installer (docs/INSTALL.md).
+- **v0.2.4 and earlier:** NetworkManager kept Wi-Fi profiles in the tmpfs
+  overlay, so the device forgot the Wi-Fi joined over BLE at every reboot
+  and came up offline. A wired LAN connection still worked. From v0.2.5
+  profiles are on the data partition; a device updated from an earlier
+  release needs its Wi-Fi set once more (Control → Wi-Fi in Connect).
 - **v0.2.2 and earlier:** the Raspberry Pi image had no `wpa_supplicant`, so
   NetworkManager kept the Wi-Fi device unavailable and Wi-Fi setup in Connect
   showed "No networks found" without an error. A wired LAN connection still
