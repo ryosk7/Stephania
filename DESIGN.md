@@ -189,7 +189,11 @@ both themes (§7).
   and signal icons and rescan in the top bar (the phone's own Wi-Fi is not
   read, so no location permission); tapping one opens a password sheet
   (`Field` with a lock icon, `PrimaryButton` "Join"). Then straight to
-  Control.
+  Control. The same list is the device's *Wi-Fi settings* (route
+  `device/[id]/wifi`, Wi-Fi button in Control's top bar): over Bluetooth
+  with the owner key (no blink code), so it also brings back a device that
+  is offline; after the join the phone stores the device's new URLs
+  (`management.urls`) and goes back to Control.
 - **Control** (`device/[id]`) — Tesla header: device name as large title
   with a rename button (the name lives on this phone only: host name,
   certificate and mDNS name stay, so nothing is set up again; rename is a

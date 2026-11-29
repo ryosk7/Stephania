@@ -5,8 +5,8 @@ import * as Crypto from 'expo-crypto';
 import * as Haptics from 'expo-haptics';
 import {ProvisioningError, ProvisioningSession} from '@stephania/provisioning-client';
 import {saveEnrollment} from '@/shared/device';
-import {connectTransport, disconnect} from './ble/manager';
-import {activeSession, clearLedCheck, loadLedCheck, loadOwnerKey, loadPendingOwnerKey, ownerId, promoteOwnerKey, saveLedCheck, savePendingOwnerKey, setActive} from './state';
+import {connectTransport, disconnect, ensurePermissions, waitPoweredOn} from './ble/manager';
+import {activeSession, type ActiveSetup, clearLedCheck, loadLedCheck, loadOwnerKey, loadPendingOwnerKey, ownerId, promoteOwnerKey, saveLedCheck, savePendingOwnerKey, setActive} from './state';
 
 /** Wrong counts accepted before setup stops and asks for a fresh start. */
 export const MAX_WRONG_COUNTS = 3;
@@ -58,6 +58,29 @@ export async function openDevice(deviceId: string, name: string, {replaceOwnerKe
     }
     const status = await session.networkStatus();
     return {online: status.wired === true || status.state === 'CONNECTED', confirm: activeSession()?.identityConfirmed !== true};
+  } catch (e) {
+    await disconnect(deviceId);
+    throw e;
+  }
+}
+
+/**
+ * Opens a device this phone owns over Bluetooth, outside setup (Wi-Fi
+ * settings, the URL refresh). The device must report CLAIMED; the owner key
+ * is what proves it is the real one, since only it can open what is sealed
+ * under that key, so no blink code is asked. The caller disconnects.
+ */
+export async function openAsOwner(deviceId: string, name: string): Promise<ActiveSetup> {
+  const key = await loadOwnerKey(deviceId);
+  if (!key) throw new ProvisioningError('not_owner');
+  if (!(await ensurePermissions())) throw new ProvisioningError('bluetooth_permission');
+  await waitPoweredOn();
+  const session = new ProvisioningSession(await connectTransport(deviceId));
+  try {
+    // Unclaimed again (card rewritten, factory reset) or something imitating it.
+    if ((await session.deviceInformation()).ownership !== 'CLAIMED') throw new ProvisioningError('device_reset');
+    session.useOwnerKey(key);
+    return {deviceId, name, session, identityConfirmed: true};
   } catch (e) {
     await disconnect(deviceId);
     throw e;
