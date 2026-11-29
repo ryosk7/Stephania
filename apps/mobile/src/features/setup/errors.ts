@@ -19,6 +19,9 @@ export function describeSetupError(e: unknown): string {
     response_timeout: 'No response from the Stephania device. Move closer and try again.',
     bluetooth_off: 'Turn Bluetooth on.',
     storage_failed: 'The Stephania device could not save. Check its SD card.',
+    unverifiable_device: 'This device cannot show a blink code, so this phone cannot tell it from a look-alike. Update its software (write the latest image to the microSD card) and try again.',
+    identity_unconfirmed: 'Count the blinks of the green light on the device first.',
+    no_blink_code: 'This device has no blink code for this phone. Write the microSD card again and set it up again.',
   };
   return messages[code] ?? `Error: ${code}`;
 }

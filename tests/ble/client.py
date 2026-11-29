@@ -6,7 +6,7 @@ only, so it is a third implementation next to Rust and TypeScript.
 
 Phases:
   claim   bad key refused, challenges never replayed, first claim wins
-          (X25519), lost-response replay,
+          (X25519) with its LED blink code, lost-response replay,
           scan, join fail/ok, unauthenticated rejection (fresh device)
   resume  after bluetoothd restart: the device is found again and still owned
 
@@ -21,9 +21,9 @@ import struct
 import sys
 
 from bleak import BleakClient, BleakScanner
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from protocol import Claim
 
 SERVICE = "7c3b0200-5d1e-4a6f-9b0e-3a1f2c4d5e60"
 INFO = "7c3b0201-5d1e-4a6f-9b0e-3a1f2c4d5e60"
@@ -136,19 +136,22 @@ async def phase_claim(rpc):
     lost = await rpc.send({"op": "pairing.challenge"}, mid=150)
     c = await rpc.send({"op": "pairing.challenge"}, mid=150)
     check(c["nonce"] != lost["nonce"], "retried challenge is fresh")
-    nonce, device_key = bytes.fromhex(c["nonce"]), bytes.fromhex(c["device_key"])
-    private = X25519PrivateKey.generate()
-    phone_key = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    key = mac(private.exchange(X25519PublicKey.from_public_bytes(device_key)), b"stephania-owner-key-v2", nonce, b"ble-ci", device_key, phone_key)
-    claim = {"op": "pairing.claim", "owner_id": "ble-ci", "phone_key": phone_key.hex()}
-    claimed = {"state": "CLAIMED", "confirm": mac(key, b"stephania-claim-confirm-v1", nonce).hex()}
+    claim_state = Claim(c, "ble-ci")
+    key, claim = claim_state.key, claim_state.request()
     r = await rpc.send(claim, mid=200)
-    check(r == claimed, f"claimed; same owner key on both sides {r}")
+    problems = claim_state.check(r)
+    check(not problems, f"claimed; same owner key and blink code on both sides {problems}")
+    claimed, salt = r, claim_state.salt
+    print(f"device blinks its LED {claim_state.blinks} times", flush=True)
     # Simulated lost indication: resend the identical request with the same id.
     r = await rpc.send(claim, mid=200)
     check(r == claimed, f"identical retry replayed, not rejected {r}")
     r = await rpc.send(claim)
     check(r == {"error": "not_claimable"}, f"new claim refused {r}")
+
+    n = await rpc.nonce("operation.challenge")
+    r = await rpc.send({"op": "device.identify", "proof": mac(key, b"stephania-operation-v1", n, b"device.identify", b"").hex()})
+    check(r == {"led": True, "led_salt": salt.hex()}, f"owner has the blink code shown again {r}")
 
     n = await rpc.nonce("operation.challenge")
     r = await rpc.send({"op": "wifi.scan", "proof": mac(key, b"stephania-operation-v1", n, b"wifi.scan", b"").hex()})

@@ -1,0 +1,7 @@
+# Lets stephania-provision blink the green activity LED for the claim
+# blink code (contracts/ble-protocol.md, "Device identity"): group write
+# access to the LED's trigger and brightness only, nothing else in sysfs.
+# Installed as /etc/udev/rules.d/60-stephania-led.rules.
+ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="ACT|led0", \
+  RUN+="/bin/chgrp stephania-provision /sys%p/trigger /sys%p/brightness", \
+  RUN+="/bin/chmod g+w /sys%p/trigger /sys%p/brightness"

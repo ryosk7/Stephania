@@ -7,7 +7,7 @@ import {connect, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {fragment, fromHex, otpSecretBytes, ProvisioningError, ProvisioningSession, rootCodeSecret, toHex, totpCode, type BleTransport} from './index';
+import {fragment, fromHex, otpSecretBytes, ProvisioningError, ProvisioningSession, rootCodeSecret, toHex, totpCode, type BleTransport, type LedCheck} from './index';
 
 const bin = process.env.STEPHANIA_PROVISION_BIN;
 // Optional: the real maintenance service, so enrollment rotates and delivers
@@ -83,8 +83,12 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
         STEPHANIA_PKI_DIR: join(dir, 'pki'), STEPHANIA_MAINT_SYSTEMCTL: 'true'}, stdio: 'ignore'});
       for (let i = 0; i < 100 && !existsSync(maintSocket); i++) await new Promise(r => setTimeout(r, 30));
     }
+    // A fake LED class device for the claim blink code.
+    mkdirSync(join(dir, 'led'));
+    writeFileSync(join(dir, 'led', 'trigger'), 'none [mmc0]');
+    writeFileSync(join(dir, 'led', 'brightness'), '0');
     child = spawn(bin!, [], {env: {...process.env, STEPHANIA_PROVISION_SOCKET: join(dir, 'p.sock'), STEPHANIA_CREDENTIALS_DIR: dir,
-      STEPHANIA_NETWORK_BACKEND: 'virtual', STEPHANIA_PKI_DIR: join(dir, 'pki'),
+      STEPHANIA_NETWORK_BACKEND: 'virtual', STEPHANIA_PKI_DIR: join(dir, 'pki'), STEPHANIA_LED: join(dir, 'led'),
       STEPHANIA_MANAGEMENT_TOKENS: join(dir, 'tokens.json'), STEPHANIA_MAINT_SOCKET: maintSocket}, stdio: 'ignore'});
     for (let i = 0; i < 100 && !existsSync(join(dir, 'p.sock')); i++) await new Promise(r => setTimeout(r, 30));
     sock = await new Promise<Socket>((resolve, reject) => { const s = connect(join(dir, 'p.sock'), () => resolve(s)); s.on('error', reject); });
@@ -133,12 +137,12 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
     expect(await session.managementAvailable()).toBe(false);
     await expect(session.enrollManagement()).rejects.toMatchObject({code: 'management_unavailable'});
     mkdirSync(join(dir, 'pki'));
-    const pin = 'ab'.repeat(32);
-    writeFileSync(join(dir, 'pki', 'endpoint.json'), JSON.stringify({host: 'stephania.local', port: 9443, ips: ['192.168.1.2'], urls: [], ca_sha256: pin, not_after_unix: 2e9}));
+    const pin = 'ab'.repeat(32), pcPin = 'cd'.repeat(32);
+    writeFileSync(join(dir, 'pki', 'endpoint.json'), JSON.stringify({host: 'stephania.local', port: 9443, ips: ['192.168.1.2'], urls: [], ca_sha256: pin, pc_ca_sha256: pcPin, not_after_unix: 2e9}));
     expect(await session.managementAvailable()).toBe(true);
     t.loseResponseOf(1);
     const e = await session.enrollManagement();
-    expect(e).toMatchObject({urls: ['https://stephania.local:9443/', 'https://192.168.1.2:9443/'], caSha256: pin});
+    expect(e).toMatchObject({urls: ['https://stephania.local:9443/', 'https://192.168.1.2:9443/'], caSha256: pin, pcCaSha256: pcPin});
     expect(e.token).toMatch(/^t3b_[0-9a-f]{64}$/);
     const stored = JSON.parse(readFileSync(join(dir, 'tokens.json'), 'utf8')).tokens;
     expect(stored).toHaveLength(1);
@@ -180,10 +184,16 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
       const t = new SocketTransport(s2, 'AA:00:00:00:00:09');
       t.loseResponseOf(0);
       let pending: Uint8Array | undefined;
+      let check: LedCheck | undefined;
       const owner = new ProvisioningSession(t);
-      const key = await owner.claim('ts-phone', randomBytes(32), async k => { pending = k; });
+      const key = await owner.claim('ts-phone', randomBytes(32), async (k, c) => { pending = k; check = c; });
       expect(pending).toEqual(key);
       expect(t.reconnects).toBe(1);
+      // A phone that kept only the pending key and check (its claim answer
+      // lost for good) still learns the blink code from the device.
+      const later = new ProvisioningSession(new SocketTransport(s2, 'AA:00:00:00:00:0a'));
+      later.useOwnerKey(key);
+      expect((await later.identify(check!)).blinks).toBe(owner.claimBlinks!.blinks);
       // Two sessions that use the same message ids each get a fresh nonce.
       for (let i = 0; i < 2; i++) {
         const s = new ProvisioningSession(new SocketTransport(s2, `AA:00:00:00:01:0${i}`));

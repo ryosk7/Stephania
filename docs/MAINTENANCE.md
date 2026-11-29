@@ -298,9 +298,11 @@ maintenance routes. Disabling, deleting or changing an account (role,
 password) closes the window it opened, which stops sshd and ends its
 sessions.
 
-`stephctl login` gets the device CA from the existing unauthenticated
-`GET /ca.pem` (the TLS server also sends it in its chain) and shows its
-fingerprint before trusting it.
+`stephctl login` gets the device CA from the unauthenticated
+`GET /device-ca.pem` (`/ca.pem` on devices from before the PC CA; the TLS
+server also sends it in its chain) and shows its fingerprint before
+trusting it. It sends no TLS server name, so the device always answers
+with the device CA chain (docs/AUTH.md).
 
 ### Stephania Connect (changes)
 

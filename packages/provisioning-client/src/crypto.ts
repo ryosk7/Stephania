@@ -43,6 +43,20 @@ export const x25519Shared = (privateKey: Uint8Array, publicKey: Uint8Array) => x
 export const operationProof = (ownerKey: Uint8Array, nonce: Uint8Array, operation: string, payload: Uint8Array) =>
   mac(ownerKey, ['stephania-operation-v1', nonce, operation, payload]);
 
+/**
+ * Claim blink code (contracts/ble-protocol.md, "Device identity"): the
+ * device commits to `salt` in the challenge, reveals it after the claim,
+ * and blinks its LED `ledBlinks` times (2-6).
+ */
+export const ledCommitment = (salt: Uint8Array) => mac(salt, ['stephania-led-commit-v1']);
+export function ledBlinks(ownerKey: Uint8Array, nonce: Uint8Array, salt: Uint8Array): number {
+  const code = mac(ownerKey, ['stephania-led-confirm-v1', nonce, salt]);
+  return 2 + (new DataView(code.buffer, code.byteOffset, 4).getUint32(0) % 5);
+}
+
+/** SHA-256 as lowercase hex (certificate fingerprints). */
+export const sha256Hex = (data: Uint8Array) => toHex(sha256(data));
+
 export const OWNER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 /**

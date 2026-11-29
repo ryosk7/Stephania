@@ -192,8 +192,10 @@ fn connect(device: &mut Device) -> Result<(api::Client, String)> {
         for address in candidates.iter().filter(|a| !tried.contains(*a)).cloned().collect::<Vec<_>>() {
             tried.push(address.clone());
             let client = api::Client::new(&device.ca_pem, &address, device.port).map_err(Fail::general)?;
-            match client.call("GET", "/ca.pem", None, None) {
-                Ok(r) if r.status == 200 => {
+            // Any answer over the pinned connection will do (a device from
+            // before /device-ca.pem answers 404).
+            match client.call("GET", "/device-ca.pem", None, None) {
+                Ok(r) if r.status == 200 || r.status == 404 => {
                     if round == 1 || !device.addresses.contains(&address) {
                         let mut addresses = vec![address.clone()];
                         addresses.extend(device.addresses.iter().filter(|a| **a != address).cloned());

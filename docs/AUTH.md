@@ -117,8 +117,9 @@ small FAT drive labelled SELECTOR, put the card back and power on.
 - the bootstrap token (`control.env`; stephania-firstboot makes a new one);
 - the maintenance state: SSH user and host CAs, host key, maintenance code
   secret, KRL and window state (docs/MAINTENANCE.md);
-- the device PKI (stephania-pki issues a new CA and certificate, so pinned
-  phones and `stephctl` must enroll again);
+- the device PKI (stephania-pki issues a new device CA, PC CA and
+  certificates, so pinned phones and `stephctl` must enroll again and PCs
+  must install the new PC CA);
 - the pre-update snapshot, so no later rollback restores the old database;
 - the Wi-Fi profiles Stephania created (`stephania-*`).
 
@@ -177,24 +178,52 @@ password and (admins) users and enrolled phones.
 
 ## Phone app and PCs
 
-The phone app (apps/mobile) talks to the management API only through its
-native pinned client (`modules/stephania-pinned-fetch`): the TLS chain must end
-in the device CA whose SHA-256 the device delivered sealed over BLE
-(`management.enroll`), the leaf must validate with that CA as the only
-anchor (dates, signatures, host name), and system roots, proxies, cookies
-and redirects are not used. It tries the device's URLs in order (name, then
-addresses) and never falls back to weaker trust.
+The device has two CAs of its own (crate::pki), both created on first
+start and both created again after a factory reset (which empties the PKI
+directory):
 
-A PC has no such pin. `GET /ca.pem` and `GET /ca.crt` (no credentials; on
-the LAN only over TLS to a certified name) serve the device CA certificate
-in PEM and DER. The download is not authenticated: the PC does not trust
+- the **device CA**, pinned by the phone app and `stephctl`. Its leaf
+  covers `<host>.local` and the device's private addresses, because phones
+  and `stephctl` reach the device by address when mDNS does not resolve.
+  Nothing installs it as a trusted root;
+- the **PC CA**, the root a PC installs to open the Studio in a browser.
+  It can only vouch for `<host>.local`.
+
+The control plane picks the chain by the TLS server name (SNI,
+services/control/lib/tls_sni.rb): a ClientHello that names `<host>.local`
+gets the PC CA chain; connections by address (clients send no SNI for an
+IP literal) and any other name get the device CA chain.
+
+The phone app (apps/mobile) talks to the management API only through its
+native pinned client (`modules/stephania-pinned-fetch`): the TLS chain must
+end in a CA whose SHA-256 the device delivered sealed over BLE
+(`management.enroll`): `pc_ca_sha256` for the name URL, `ca_sha256` for
+address URLs. The leaf must validate with that CA as the only anchor
+(dates, signatures, host name), and system roots, proxies, cookies and
+redirects are not used. It tries the device's URLs in order (name, then
+addresses) and never falls back to weaker trust. A phone enrolled before
+the PC CA existed has only `ca_sha256`; its name URL then fails the pin
+and it uses the addresses, with its pin unchanged. `stephctl` sends no SNI,
+so it always gets the device CA chain, which it pins after comparing the
+fingerprint of `GET /device-ca.pem` with Connect's maintenance screen.
+
+A PC has no pin. The trusted way to give it the PC CA is the phone: the
+"Open on PC" screen fetches `/ca.pem` over the pinned connection, checks it
+against `pc_ca_sha256`, and **sends the certificate file itself** through
+the system share sheet (AirDrop, e-mail, a shared folder). The person
+installs that `stephania-ca.crt` as a trusted root (Windows: Install
+Certificate, Local Machine, Trusted Root Certification Authorities; macOS:
+Keychain Access, Always Trust) and opens `https://<host>.local:9443/`.
+
+Fallback, when no file can be sent: `GET /ca.pem` and `GET /ca.crt` (no
+credentials; on the LAN only over TLS to a certified name) serve the PC CA
+in PEM and DER. That download is not authenticated: the PC does not trust
 the device yet (the browser shows a certificate warning), and anyone on the
 LAN can answer mDNS for `<host>.local` and serve their own CA. The only
-protection is comparing fingerprints, so the phone app's "Open on PC"
-screen shows the URL and the full CA SHA-256 and walks the user through it:
+protection is comparing fingerprints, so the screen shows the full SHA-256:
 
-1. Join the same network and download `https://<host>.local:9443/ca.crt`.
-   Accept the browser warning for this download only; do not sign in there.
+1. Download `https://<host>.local:9443/ca.crt`. Accept the browser warning
+   for this download only; do not sign in there.
 2. Hash the file: `certutil -hashfile stephania-ca.crt SHA256` (Windows),
    `shasum -a 256 stephania-ca.crt` (macOS), `sha256sum stephania-ca.crt`
    (Linux). The DER file's hash is the certificate fingerprint.
@@ -202,30 +231,35 @@ screen shows the URL and the full CA SHA-256 and walks the user through it:
    phone; otherwise delete it, since something on the network is
    impersonating the device.
 
-What a PC trusts by installing the device CA (crate::pki):
+What a PC trusts by installing the PC CA:
 
 - Extended key usage `serverAuth` only, path length 0, key usage
   `keyCertSign`/`cRLSign`: on platforms that enforce EKU chaining (Windows,
   macOS, Chrome, OpenSSL) it cannot vouch for code signing, S/MIME or
   client authentication.
-- Name constraints: DNS `<host>.local`, and the IPv4 private and
-  link-local ranges and IPv6 ULA (10/8, 172.16/12, 192.168/16, 169.254/16,
-  fd00::/8), because the phone and `stephctl` reach the device by address
-  when mDNS does not resolve, and the pin must survive DHCP changes. A
-  permitted e-mail subtree `invalid` excludes every real address. URI and
-  directory-name forms are not constrained (rcgen cannot encode URI
+- Name constraints: the only permitted name is DNS `<host>.local`; every
+  IPv4 and IPv6 address is an excluded subtree (`0.0.0.0/0`, `::/0`), and
+  a permitted e-mail subtree `invalid` excludes every real mailbox. Even
+  with `pc-ca-key.pem` stolen from the SD card, nobody can use it to
+  impersonate a router, a NAS, `localhost` or another `.local` name to that
+  PC (ci/lan-tls-e2e.sh forges such certificates and OpenSSL rejects them).
+  URI and directory-name forms are not constrained (rcgen cannot encode URI
   constraints, and rustls rejects every directory-name constraint), so they
   rely on the EKU.
-- 10-year validity; the CA key never leaves the device (`ca-key.pem`,
+- 10-year validity; the CA key never leaves the device (`pc-ca-key.pem`,
   0600 root).
 
-Residual risk: anyone who obtains `ca-key.pem` (e.g. by reading the SD
-card) can issue certificates for other hosts' private addresses, such as a
-router at `192.168.1.1`, that PCs which installed the CA accept. Remove the
-certificate from a PC when it no longer manages the device. The CA is not
-replaced on a factory reset.
+The device CA has the same profile but also permits the IPv4 private and
+link-local ranges and IPv6 ULA (10/8, 172.16/12, 192.168/16, 169.254/16,
+fd00::/8), so the pin survives DHCP changes. Only the phone and `stephctl`
+trust it, and only for this device. Remove the PC CA from a PC when it no
+longer manages the device.
 
-The CA changes only when the device's host name changes (its name
+The PC CA is replaced, with a log line, when it is missing, damaged or made
+for another host name; PCs must then install the new one, and phones fall
+back to the addresses until they enroll again.
+
+The device CA changes only when the device's host name changes (its name
 constraint cannot cover the new name; logged, and phones and PCs must be
 set up again) or when no client can have pinned it yet. A missing or
 damaged CA file is otherwise an error, not a new CA: `ca.pem` is restored

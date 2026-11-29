@@ -104,7 +104,9 @@ jobs:
         working-directory: services/control
         env:
           STEPHANIA_REQUIRE_PUMA: '1'
-        run: bundle exec ruby test/events_puma_test.rb --verbose
+        run: |
+          bundle exec ruby test/events_puma_test.rb --verbose
+          bundle exec ruby test/tls_sni_test.rb --verbose
       - name: Puma production boot smoke test
         working-directory: services/control
         shell: bash

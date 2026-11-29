@@ -19,6 +19,7 @@ pub mod compositor;
 pub mod composition;
 pub mod provisioning;
 pub mod provisioning_gatt;
+pub mod led;
 pub mod pki;
 pub mod management_tokens;
 pub mod factory_reset;

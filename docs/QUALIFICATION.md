@@ -79,8 +79,15 @@ after reboot within 60 s of AP availability.
 1. App connects to `https://<host>.local:9443` and to the IP fallback
    with CA pinning (once the pinned client exists; until then record as
    blocked).
-2. Browser on a laptop with the device CA installed; verify no warning,
-   name constraints visible in the certificate viewer.
+2. Browser on a laptop with the PC CA installed from the file Connect's
+   "Open on PC" shares (AirDrop, e-mail); verify no warning at
+   `https://<host>.local:9443/`, the name constraint (DNS `<host>.local`,
+   all addresses excluded) visible in the certificate viewer, and that
+   `https://<address>:9443/` is not trusted.
+   Also verify the claim blink code on the Pi 5's green ACT LED: 2-6
+   blinks after the claim and again on "Blink again", the LED returning to
+   its normal trigger afterwards, and the count matching what Connect
+   expects (Q-BLE).
 3. mDNS resolution on iOS, Android, macOS, Windows on the venue network.
 4. Factory reset (empty `factory-reset` file on the SELECTOR partition,
    docs/AUTH.md): previously issued token, Studio account and camera

@@ -2,8 +2,8 @@
 //!
 //! `stephania-pki ensure [--host <label>] [--port <n>] [--ip <addr>]... [--key-group <group>] [--test-loopback]`
 //!
-//! Creates the device CA on first use and (re)issues the LAN TLS server
-//! certificate when the host name, addresses or remaining validity require
+//! Creates the device CA and the PC CA on first use and (re)issues their
+//! LAN TLS server certificates when the host name, addresses or remaining validity require
 //! it. Prints `{"result":"issued"|"unchanged","endpoint":{…}}`. Exit status
 //! is 0 when unchanged and 10 when a certificate was issued, so a systemd
 //! unit can restart the TLS server only then. Without `--ip`, addresses of
@@ -11,8 +11,8 @@
 //! an address that disappears stays certified for `pki::ADDRESS_GRACE`, so
 //! a short Wi-Fi outage does not reissue the certificate (and restart the
 //! control plane) on the way down and again on the way back.
-//! `--key-group` makes the server key readable by that group (the control
-//! plane); the CA key stays owner-only. `--test-loopback` lets a CA created
+//! `--key-group` makes the server keys readable by that group (the control
+//! plane); the CA keys stay owner-only. `--test-loopback` lets a CA created
 //! by this run certify 127.0.0.1 (CI only; never on a device).
 use std::net::IpAddr;
 use stephania::pki;
@@ -73,9 +73,11 @@ fn main() {
         Ok((result, endpoint)) => {
             #[cfg(unix)]
             if let Some(g) = &group {
-                if let Err(e) = chgrp(&dir.join("server-key.pem"), g) {
-                    eprintln!("stephania-pki: {e}");
-                    std::process::exit(1);
+                for key in ["server-key.pem", "pc-server-key.pem"] {
+                    if let Err(e) = chgrp(&dir.join(key), g) {
+                        eprintln!("stephania-pki: {e}");
+                        std::process::exit(1);
+                    }
                 }
             }
             let issued = result == pki::Ensure::Issued;

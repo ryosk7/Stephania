@@ -19,6 +19,12 @@ Environment=STEPHANIA_NETWORK_BACKEND=nm
 Environment=STEPHANIA_PKI_DIR=/var/lib/stephania/pki
 Environment=STEPHANIA_MANAGEMENT_TOKENS=/var/lib/stephania/tokens/tokens.json
 ReadWritePaths=/var/lib/stephania/tokens
+# Claim blink code (contracts/ble-protocol.md, "Device identity"): the
+# green activity LED. ProtectKernelTunables makes /sys read-only; these
+# stay writable, and the udev rule (systemd/stephania-led.rules, group
+# stephania-provision) limits that to the LED's trigger and brightness.
+Environment=STEPHANIA_LED=auto
+ReadWritePaths=-/sys/class/leds/ACT -/sys/class/leds/led0
 # Each enrollment also rotates the maintenance code secret held by
 # stephania-maint (otp.rotate only) and delivers it sealed to Connect.
 Environment=STEPHANIA_MAINT_SOCKET=/run/stephania-maint/maint.sock

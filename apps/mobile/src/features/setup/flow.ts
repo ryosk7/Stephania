@@ -6,7 +6,10 @@ import * as Haptics from 'expo-haptics';
 import {ProvisioningError, ProvisioningSession} from '@stephania/provisioning-client';
 import {saveEnrollment} from '@/shared/device';
 import {connectTransport, disconnect} from './ble/manager';
-import {activeSession, loadOwnerKey, loadPendingOwnerKey, ownerId, promoteOwnerKey, savePendingOwnerKey, setActive} from './state';
+import {activeSession, clearLedCheck, loadLedCheck, loadOwnerKey, loadPendingOwnerKey, ownerId, promoteOwnerKey, saveLedCheck, savePendingOwnerKey, setActive} from './state';
+
+/** Wrong counts accepted before setup stops and asks for a fresh start. */
+export const MAX_WRONG_COUNTS = 3;
 
 /**
  * Connect, become the owner (or open as the owner), and say whether the
@@ -18,8 +21,14 @@ import {activeSession, loadOwnerKey, loadPendingOwnerKey, ownerId, promoteOwnerK
  * (the report is not authenticated). Its owner key is only replaced when
  * the person says so (`replaceOwnerKey`); otherwise this throws
  * `owner_key_exists`.
+ *
+ * `confirm`: the person must count the device's LED blinks
+ * (`answerBlinks`) before a Wi-Fi password is sent or LAN access is
+ * enrolled. Bluetooth alone cannot tell the device in front of them from a
+ * look-alike that relays or imitates it; only the real device's LED shows
+ * the code of this phone's claim.
  */
-export async function openDevice(deviceId: string, name: string, {replaceOwnerKey = false} = {}): Promise<{online: boolean}> {
+export async function openDevice(deviceId: string, name: string, {replaceOwnerKey = false} = {}): Promise<{online: boolean; confirm: boolean}> {
   const session = new ProvisioningSession(await connectTransport(deviceId));
   try {
     const info = await session.deviceInformation();
@@ -27,9 +36,13 @@ export async function openDevice(deviceId: string, name: string, {replaceOwnerKe
       if (!replaceOwnerKey && (await loadOwnerKey(deviceId))) throw new ProvisioningError('owner_key_exists');
       // Stored before the claim is sent: if the device keeps the claim but
       // the response is lost, the next attempt opens it with this key.
-      const key = await session.claim(await ownerId(), Crypto.getRandomBytes(32), k => savePendingOwnerKey(deviceId, k));
+      const key = await session.claim(await ownerId(), Crypto.getRandomBytes(32), async (k, check) => {
+        await savePendingOwnerKey(deviceId, k);
+        await saveLedCheck(deviceId, check);
+      });
       await promoteOwnerKey(deviceId, key);
-      setActive({deviceId, name, session});
+      const {blinks, check} = session.claimBlinks!;
+      setActive({deviceId, name, session, blinks, ledCheck: check, identityConfirmed: false});
     } else {
       // A pending key comes from a claim whose answer was lost, so it is
       // newer than any confirmed key.
@@ -37,20 +50,48 @@ export async function openDevice(deviceId: string, name: string, {replaceOwnerKe
       const key = pending ?? (await loadOwnerKey(deviceId));
       if (!key) throw new ProvisioningError('not_owner');
       session.useOwnerKey(key);
-      setActive({deviceId, name, session, pendingKey: pending ?? undefined});
+      // A claim whose blink code was never confirmed: the device shows it
+      // again now. Without a stored check it was confirmed before.
+      const check = await loadLedCheck(deviceId);
+      const blinks = check ? (await session.identify(check)).blinks : undefined;
+      setActive({deviceId, name, session, pendingKey: pending ?? undefined, blinks, ledCheck: check ?? undefined, identityConfirmed: !check});
     }
     const status = await session.networkStatus();
-    return {online: status.wired === true || status.state === 'CONNECTED'};
+    return {online: status.wired === true || status.state === 'CONNECTED', confirm: activeSession()?.identityConfirmed !== true};
   } catch (e) {
     await disconnect(deviceId);
     throw e;
   }
 }
 
+/** The device blinks its code again. False when it reports no LED. */
+export async function blinkAgain(): Promise<boolean> {
+  const active = activeSession();
+  if (!active?.ledCheck) throw new ProvisioningError('disconnected');
+  const {blinks, led} = await active.session.identify(active.ledCheck);
+  active.blinks = blinks;
+  return led;
+}
+
+/**
+ * The number of blinks the person counted. A match confirms the device;
+ * anything else leaves it unconfirmed (the caller explains and offers to
+ * count again, up to MAX_WRONG_COUNTS).
+ */
+export async function answerBlinks(count: number): Promise<boolean> {
+  const active = activeSession();
+  if (!active) throw new ProvisioningError('disconnected');
+  if (active.blinks === undefined || count !== active.blinks) return false;
+  active.identityConfirmed = true;
+  await clearLedCheck(active.deviceId);
+  return true;
+}
+
 /** Issue LAN access (sealed under the owner key) and remember the device. Returns its id. */
 export async function finishSetup(): Promise<string> {
   const active = activeSession();
   if (!active) throw new ProvisioningError('disconnected');
+  if (!active.identityConfirmed) throw new ProvisioningError('identity_unconfirmed');
   if (!(await active.session.managementAvailable())) throw new ProvisioningError('management_unavailable');
   const enrollment = await active.session.enrollManagement();
   // The sealed answer opened under the pending key: the device holds it.

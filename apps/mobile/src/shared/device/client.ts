@@ -1,8 +1,12 @@
 // Management API client for an enrolled Stephania (docs/AUTH.md, contracts/openapi.yaml).
-// Every request goes through the native pinned client: TLS must chain to the
-// device CA whose SHA-256 the device delivered sealed over BLE. There is no
-// fallback to the system trust store or to plain HTTP.
-import type {ManagementEnrollment} from '@stephania/provisioning-client';
+// Every request goes through the native pinned client: TLS must chain to a
+// CA whose SHA-256 the device delivered sealed over BLE. There is no
+// fallback to the system trust store or to plain HTTP. The device serves
+// two chains (crate::pki): connections by address get the device CA chain
+// (`caSha256`), connections that name it (`<host>.local`, sent as SNI) get
+// the PC CA chain (`pcCaSha256`). Enrollments from before the PC CA have
+// only `caSha256`; their name URL then fails and the addresses are used.
+import {sha256Hex, type ManagementEnrollment} from '@stephania/provisioning-client';
 
 export type NativePinned = {
   request(url: string, method: string, headersJson: string, body: string | null, caSha256: string, timeoutMs: number):
@@ -51,7 +55,13 @@ export class DeviceClient {
 
   constructor(private readonly enrollment: ManagementEnrollment, private readonly native: NativePinned, private readonly now = () => Date.now()) {
     if (!/^[0-9a-f]{64}$/.test(enrollment.caSha256)) throw new DeviceError('bad_enrollment', 'invalid CA fingerprint');
+    if (enrollment.pcCaSha256 !== undefined && !/^[0-9a-f]{64}$/.test(enrollment.pcCaSha256)) throw new DeviceError('bad_enrollment', 'invalid PC CA fingerprint');
     if (!enrollment.urls.length || enrollment.urls.some(u => !u.startsWith('https://'))) throw new DeviceError('bad_enrollment', 'enrollment URLs must be https');
+  }
+
+  /** The CA a URL's chain must end in: the PC CA for the device name, else the device CA. */
+  pinFor(url: string): string {
+    return isNameUrl(url) && this.enrollment.pcCaSha256 ? this.enrollment.pcCaSha256 : this.enrollment.caSha256;
   }
 
   /** URL that answered last (shown to the user, e.g. for "open on PC"). */
@@ -60,18 +70,47 @@ export class DeviceClient {
   }
 
   async call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const res = await this.send('/api/v1' + path, method, body, 'application/json');
+    if (res.status === 204) return undefined as T;
+    let data: unknown;
+    try { data = res.body ? JSON.parse(res.body) : undefined; } catch { data = undefined; }
+    if (res.status >= 400) {
+      const err = (data as {error?: {code?: string; message?: string}} | undefined)?.error;
+      throw new DeviceError(err?.code ?? 'http_' + res.status, err?.message ?? 'request failed', res.status);
+    }
+    return data as T;
+  }
+
+  /**
+   * The PC CA certificate (DER), fetched over the pinned connection and
+   * checked against the fingerprint delivered over BLE when there is one.
+   * Connect shares this file with the PC, so the PC never has to trust a
+   * download from the network (docs/AUTH.md).
+   */
+  async pcCertificate(): Promise<{der: Uint8Array; sha256: string}> {
+    const res = await this.send('/ca.pem', 'GET', undefined, 'application/x-pem-file');
+    if (res.status !== 200) throw new DeviceError('http_' + res.status, 'the device has no PC certificate yet', res.status);
+    const der = pemToDer(res.body);
+    if (!der) throw new DeviceError('bad_certificate', 'the device sent no certificate');
+    const sha256 = sha256Hex(der);
+    if (this.enrollment.pcCaSha256 && sha256 !== this.enrollment.pcCaSha256) throw new DeviceError('bad_certificate', 'the PC certificate does not match the one this phone enrolled');
+    if (sha256 === this.enrollment.caSha256) throw new DeviceError('bad_certificate', 'the device offered its pinned CA for PCs');
+    return {der, sha256};
+  }
+
+  private async send(path: string, method: string, body: unknown, accept: string) {
     const urls = this.enrollment.urls;
     let lastError: unknown;
     // Try the URL that worked last first, then the others (name, then addresses).
     const order = [this.preferred, ...urls.map((_, i) => i).filter(i => i !== this.preferred)];
     for (const i of order) {
-      const url = urls[i]!.replace(/\/$/, '') + '/api/v1' + path;
-      const headers: Record<string, string> = {Authorization: 'Bearer ' + this.enrollment.token, Accept: 'application/json'};
+      const url = urls[i]!.replace(/\/$/, '') + path;
+      const headers: Record<string, string> = {Authorization: 'Bearer ' + this.enrollment.token, Accept: accept};
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       let res;
       const sent = this.now();
       try {
-        res = await this.native.request(url, method, JSON.stringify(headers), body === undefined ? null : JSON.stringify(body), this.enrollment.caSha256, TIMEOUT_MS);
+        res = await this.native.request(url, method, JSON.stringify(headers), body === undefined ? null : JSON.stringify(body), this.pinFor(urls[i]!), TIMEOUT_MS);
       } catch (e) {
         // Network or TLS failure: another address may work; never weaken trust.
         lastError = e;
@@ -79,14 +118,7 @@ export class DeviceClient {
       }
       this.preferred = i;
       this.clock = clockFromHeaders(res.headers, sent, this.now()) ?? this.clock;
-      if (res.status === 204) return undefined as T;
-      let data: unknown;
-      try { data = res.body ? JSON.parse(res.body) : undefined; } catch { data = undefined; }
-      if (res.status >= 400) {
-        const err = (data as {error?: {code?: string; message?: string}} | undefined)?.error;
-        throw new DeviceError(err?.code ?? 'http_' + res.status, err?.message ?? 'request failed', res.status);
-      }
-      return data as T;
+      return res;
     }
     throw new DeviceError('unreachable', `Cannot reach the Stephania device (${String((lastError as Error)?.message ?? lastError)})`);
   }
@@ -112,4 +144,22 @@ export class DeviceClient {
 /** "ab12…" → "AB12 CD34 …" for comparing fingerprints by eye. */
 export function formatFingerprint(hex: string): string {
   return (hex.toUpperCase().match(/.{1,4}/g) ?? []).join(' ');
+}
+
+/** `https://<label>.local[:port]/`: the URL whose chain is the PC CA's. */
+export function isNameUrl(url: string): boolean {
+  return /^https:\/\/[a-z0-9-]+\.local(:\d+)?\//i.test(url);
+}
+
+/** DER of the first certificate in a PEM text, or null. */
+export function pemToDer(pem: string): Uint8Array | null {
+  const m = /-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----/.exec(pem);
+  if (!m) return null;
+  try {
+    const bin = atob(m[1]!.replace(/\s+/g, ''));
+    const out = Uint8Array.from(bin, c => c.charCodeAt(0));
+    return out.length ? out : null;
+  } catch {
+    return null;
+  }
 }

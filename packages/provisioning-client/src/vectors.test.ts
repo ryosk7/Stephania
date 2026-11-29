@@ -1,9 +1,9 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
-import {claimConfirmation, deriveOwnerKey, fragment, fromHex, operationProof, seal, toHex, validateWifi, x25519PublicKey, x25519Shared, MAX_FRAGMENTS} from './index';
+import {claimConfirmation, deriveOwnerKey, fragment, fromHex, ledBlinks, ledCommitment, operationProof, seal, toHex, validateWifi, x25519PublicKey, x25519Shared, MAX_FRAGMENTS} from './index';
 
-type Vector = Record<string, string>;
+type Vector = Record<string, string>; // led_blinks is a number in the JSON
 const vectors: Vector[] = JSON.parse(readFileSync(join(__dirname, '../../../contracts/fixtures/ble/claim-vectors.json'), 'utf8')).vectors;
 
 describe('contracts/fixtures/ble/claim-vectors.json', () => {
@@ -15,6 +15,8 @@ describe('contracts/fixtures/ble/claim-vectors.json', () => {
     const key = deriveOwnerKey(shared, nonce, v.owner_id, fromHex(v.device_key), fromHex(v.phone_key));
     expect(toHex(key)).toBe(v.owner_key);
     expect(toHex(claimConfirmation(key, nonce))).toBe(v.confirm);
+    expect(toHex(ledCommitment(fromHex(v.led_salt)))).toBe(v.led_commit);
+    expect(ledBlinks(key, nonce, fromHex(v.led_salt))).toBe(Number(v.led_blinks));
     expect(toHex(operationProof(key, fromHex(v.operation_nonce), v.operation, fromHex(v.payload_hex)))).toBe(v.operation_proof);
   });
 });

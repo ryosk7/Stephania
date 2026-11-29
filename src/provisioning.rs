@@ -148,13 +148,29 @@ const OWNER_KEY_CONTEXT: &[u8] = b"stephania-owner-key-v2";
 const CONFIRM_CONTEXT: &[u8] = b"stephania-claim-confirm-v1";
 const OPERATION_CONTEXT: &[u8] = b"stephania-operation-v1";
 const SEAL_CONTEXT: &[u8] = b"stephania-seal-v1";
+const LED_COMMIT_CONTEXT: &[u8] = b"stephania-led-commit-v1";
+const LED_CONFIRM_CONTEXT: &[u8] = b"stephania-led-confirm-v1";
+/// The activity LED blinks between this many and [`LED_MAX_BLINKS`] times
+/// after a claim (contracts/ble-protocol.md, "Device identity").
+pub const LED_MIN_BLINKS: u8 = 2;
+pub const LED_MAX_BLINKS: u8 = 6;
+
+/// The blink code of a claim: how often the LED blinks, and the salt that
+/// the phone needs to compute it (committed to in the challenge).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedCode {
+    pub salt: [u8; 32],
+    pub blinks: u8,
+}
 
 /// Persisted ownership. Pairing is deliberately transient: a reboot during
 /// pairing returns to the persisted state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ownership {
     Unclaimed,
-    Claimed { owner_id: String, owner_key: [u8; 32] },
+    /// `led`: the claim's blink code (absent for claims made before it
+    /// existed), so the owner can have it shown again (`device.identify`).
+    Claimed { owner_id: String, owner_key: [u8; 32], led: Option<LedCode> },
     RecoveryRequired,
 }
 
@@ -170,9 +186,14 @@ impl Ownership {
     /// Serialise for the 0600 state file under /data/stephania/credentials.
     pub fn to_json(&self) -> String {
         match self {
-            Ownership::Claimed { owner_id, owner_key } => serde_json::json!({
-                "version": 1, "state": self.name(), "owner_id": owner_id, "owner_key": hex(owner_key)
-            }).to_string(),
+            Ownership::Claimed { owner_id, owner_key, led } => {
+                let mut v = serde_json::json!({"version": 1, "state": self.name(), "owner_id": owner_id, "owner_key": hex(owner_key)});
+                if let Some(l) = led {
+                    v["led_salt"] = serde_json::json!(hex(&l.salt));
+                    v["led_blinks"] = serde_json::json!(l.blinks);
+                }
+                v.to_string()
+            }
             _ => serde_json::json!({"version": 1, "state": self.name()}).to_string(),
         }
     }
@@ -190,8 +211,11 @@ impl Ownership {
             Some("CLAIMED") => {
                 let owner_id = v["owner_id"].as_str().filter(|s| valid_owner_id(s)).map(str::to_owned);
                 let key = v["owner_key"].as_str().and_then(unhex::<32>);
+                let salt = v["led_salt"].as_str().and_then(unhex::<32>);
+                let blinks = v["led_blinks"].as_u64().and_then(|b| u8::try_from(b).ok()).filter(|b| (LED_MIN_BLINKS..=LED_MAX_BLINKS).contains(b));
+                let led = salt.zip(blinks).map(|(salt, blinks)| LedCode { salt, blinks });
                 match (owner_id, key) {
-                    (Some(owner_id), Some(owner_key)) => Ownership::Claimed { owner_id, owner_key },
+                    (Some(owner_id), Some(owner_key)) => Ownership::Claimed { owner_id, owner_key, led },
                     _ => Ownership::RecoveryRequired,
                 }
             }
@@ -221,6 +245,9 @@ struct Pairing {
     /// Fresh per challenge; consumed by the claim.
     private: EphemeralPrivateKey,
     public: [u8; KEY_BYTES],
+    /// Revealed only in the claim response; the challenge carries its
+    /// commitment.
+    led_salt: [u8; 32],
 }
 
 /// What `pairing.challenge` hands the phone.
@@ -228,6 +255,8 @@ struct Pairing {
 pub struct PairingChallenge {
     pub nonce: [u8; NONCE_BYTES],
     pub device_key: [u8; KEY_BYTES],
+    /// `MAC(led_salt, "stephania-led-commit-v1")`.
+    pub led_commit: [u8; 32],
 }
 
 struct OperationNonce {
@@ -340,6 +369,20 @@ pub fn client_claim(challenge: &PairingChallenge, owner_id: &str) -> Result<([u8
     Ok((public, derive_owner_key(&shared, &challenge.nonce, owner_id, &challenge.device_key, &public)))
 }
 
+/// Commitment to the LED salt, sent with the challenge before the phone
+/// contributes its key, so neither side can choose the blink code.
+pub fn led_commitment(salt: &[u8]) -> [u8; 32] {
+    mac(salt, &[LED_COMMIT_CONTEXT])
+}
+
+/// How often the LED blinks for a claim: `2 + u32be(MAC(owner_key,
+/// "stephania-led-confirm-v1", nonce, led_salt)[0..4]) mod 5`.
+pub fn led_blinks(owner_key: &[u8], nonce: &[u8], salt: &[u8]) -> u8 {
+    let code = mac(owner_key, &[LED_CONFIRM_CONTEXT, nonce, salt]);
+    let span = u32::from(LED_MAX_BLINKS - LED_MIN_BLINKS + 1);
+    LED_MIN_BLINKS + (u32::from_be_bytes([code[0], code[1], code[2], code[3]]) % span) as u8
+}
+
 /// Client side of an authenticated operation (Wi-Fi config, reset request…).
 pub fn operation_proof(owner_key: &[u8], nonce: &[u8], operation: &str, payload: &[u8]) -> [u8; 32] {
     mac(owner_key, &[OPERATION_CONTEXT, nonce, operation.as_bytes(), payload])
@@ -357,6 +400,11 @@ impl OwnershipManager {
     /// Owner key of a claimed device (for unsealing operation payloads).
     pub fn owner_key(&self) -> Option<&[u8; 32]> {
         match &self.state { Ownership::Claimed { owner_key, .. } => Some(owner_key), _ => None }
+    }
+
+    /// The blink code of the current claim, if it has one.
+    pub fn led_code(&self) -> Option<LedCode> {
+        match &self.state { Ownership::Claimed { led, .. } => *led, _ => None }
     }
 
     pub fn is_pairing(&self) -> bool {
@@ -385,8 +433,9 @@ impl OwnershipManager {
         let private = EphemeralPrivateKey::generate(&X25519, &self.rng).map_err(|_| ClaimError::Random)?;
         let mut public = [0u8; KEY_BYTES];
         public.copy_from_slice(private.compute_public_key().map_err(|_| ClaimError::Random)?.as_ref());
-        self.pairing = Some(Pairing { nonce, issued: now, private, public });
-        Ok(PairingChallenge { nonce, device_key: public })
+        let led_salt = self.nonce()?;
+        self.pairing = Some(Pairing { nonce, issued: now, private, public, led_salt });
+        Ok(PairingChallenge { nonce, device_key: public, led_commit: led_commitment(&led_salt) })
     }
 
     /// Complete a claim with the phone's public key: the first valid claim
@@ -416,7 +465,8 @@ impl OwnershipManager {
             return Err(ClaimError::BadKey);
         };
         let owner_key = derive_owner_key(&shared, &pairing.nonce, owner_id, &device_key, phone_key);
-        self.state = Ownership::Claimed { owner_id: owner_id.to_owned(), owner_key };
+        let led = LedCode { salt: pairing.led_salt, blinks: led_blinks(&owner_key, &pairing.nonce, &pairing.led_salt) };
+        self.state = Ownership::Claimed { owner_id: owner_id.to_owned(), owner_key, led: Some(led) };
         Ok(claim_confirmation(&owner_key, &pairing.nonce))
     }
 
@@ -656,7 +706,29 @@ mod tests {
         let (phone_key, owner_key) = client_claim(&challenge, "iphone-1").unwrap();
         let confirm = m.complete_pairing("iphone-1", &phone_key, now).unwrap();
         assert_eq!(confirm, claim_confirmation(&owner_key, &challenge.nonce), "both sides derive the same key");
+        let led = m.led_code().expect("every new claim has a blink code");
+        assert_eq!(led_commitment(&led.salt), challenge.led_commit, "the salt is the one committed to");
+        assert_eq!(led.blinks, led_blinks(&owner_key, &challenge.nonce, &led.salt), "the phone computes the same count");
         owner_key
+    }
+
+    #[test]
+    fn led_blink_codes_cover_the_range_and_survive_a_restart() {
+        let mut seen = [0u32; 256];
+        for i in 0..2000u32 {
+            let b = led_blinks(&[1; 32], &i.to_be_bytes(), &[2; 32]);
+            assert!((LED_MIN_BLINKS..=LED_MAX_BLINKS).contains(&b));
+            seen[b as usize] += 1;
+        }
+        assert!((LED_MIN_BLINKS..=LED_MAX_BLINKS).all(|b| seen[b as usize] > 300), "{:?}", &seen[..8]);
+        let now = Instant::now();
+        let mut m = OwnershipManager::new(Ownership::Unclaimed);
+        claimed(&mut m, now);
+        let restored = Ownership::from_json(&m.state().to_json());
+        assert_eq!(&restored, m.state());
+        // A claim stored before blink codes existed stays valid, without one.
+        let old = Ownership::from_json(r#"{"version":1,"state":"CLAIMED","owner_id":"p","owner_key":"0707070707070707070707070707070707070707070707070707070707070707"}"#);
+        assert_eq!(old, Ownership::Claimed { owner_id: "p".into(), owner_key: [7; 32], led: None });
     }
 
     #[test]
@@ -806,7 +878,7 @@ mod tests {
 
     #[test]
     fn persisted_state_round_trips_and_corruption_never_unclaims() {
-        let state = Ownership::Claimed { owner_id: "iphone-1".into(), owner_key: [7; 32] };
+        let state = Ownership::Claimed { owner_id: "iphone-1".into(), owner_key: [7; 32], led: Some(LedCode { salt: [5; 32], blinks: 4 }) };
         assert_eq!(Ownership::from_json(&state.to_json()), state);
         assert_eq!(Ownership::from_json(&Ownership::Unclaimed.to_json()), Ownership::Unclaimed);
         for bad in ["", "{", r#"{"version":2,"state":"UNCLAIMED"}"#, r#"{"version":1,"state":"CLAIMED","owner_id":"x"}"#,
@@ -904,6 +976,9 @@ mod interop {
             let key = derive_owner_key(&shared, &nonce, owner, &bytes(&v["device_key"]), &phone_key);
             assert_eq!(hex(&key), v["owner_key"]);
             assert_eq!(hex(&claim_confirmation(&key, &nonce)), v["confirm"]);
+            let salt = bytes(&v["led_salt"]);
+            assert_eq!(hex(&led_commitment(&salt)), v["led_commit"]);
+            assert_eq!(u64::from(led_blinks(&key, &nonce, &salt)), v["led_blinks"].as_u64().unwrap());
             let proof = operation_proof(&key, &bytes(&v["operation_nonce"]), v["operation"].as_str().unwrap(), &bytes(&v["payload_hex"]));
             assert_eq!(hex(&proof), v["operation_proof"]);
         }

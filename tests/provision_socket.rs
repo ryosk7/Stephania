@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::process::{Child, Command};
 use std::time::Duration;
 use stephania::ipc::{read_frame, write_frame};
-use stephania::provisioning::{claim_confirmation, client_claim, fragment, hex, operation_proof, seal, unhex, PairingChallenge, MIN_ATT_PAYLOAD};
+use stephania::provisioning::{claim_confirmation, client_claim, fragment, hex, led_blinks, led_commitment, operation_proof, seal, unhex, PairingChallenge, MIN_ATT_PAYLOAD};
 
 struct Guard(Child, std::path::PathBuf, bool);
 impl Drop for Guard {
@@ -22,6 +22,7 @@ fn start(dir: &std::path::Path, cleanup: bool) -> Guard {
         .env("STEPHANIA_PROVISION_SOCKET", dir.join("provisioning.sock"))
         .env("STEPHANIA_CREDENTIALS_DIR", dir)
         .env("STEPHANIA_NETWORK_BACKEND", "virtual")
+        .env("STEPHANIA_LED", dir.join("led"))
         .spawn().expect("spawn");
     for _ in 0..100 {
         if UnixStream::connect(dir.join("provisioning.sock")).is_ok() { break; }
@@ -66,14 +67,18 @@ impl Phone {
     }
     fn challenge(&mut self) -> PairingChallenge {
         let c = self.send(json!({"op": "pairing.challenge"}));
-        PairingChallenge { nonce: unhex(c["nonce"].as_str().unwrap()).unwrap(), device_key: unhex(c["device_key"].as_str().unwrap()).unwrap() }
+        PairingChallenge { nonce: unhex(c["nonce"].as_str().unwrap()).unwrap(), device_key: unhex(c["device_key"].as_str().unwrap()).unwrap(),
+            led_commit: unhex(c["led_commit"].as_str().unwrap()).unwrap() }
     }
     /// First-come claim: X25519 with the device's per-challenge key.
     fn claim(&mut self, owner_id: &str) -> [u8; 32] {
         let c = self.challenge();
         let (phone_key, key) = client_claim(&c, owner_id).unwrap();
         let r = self.send(json!({"op":"pairing.claim","owner_id":owner_id,"phone_key":hex(&phone_key)}));
-        assert_eq!(r, json!({"state":"CLAIMED","confirm":hex(&claim_confirmation(&key, &c.nonce))}));
+        let salt: [u8; 32] = unhex(r["led_salt"].as_str().unwrap()).unwrap();
+        assert_eq!(led_commitment(&salt), c.led_commit, "the salt is the one committed to");
+        assert!((2..=6).contains(&led_blinks(&key, &c.nonce, &salt)));
+        assert_eq!(r, json!({"state":"CLAIMED","confirm":hex(&claim_confirmation(&key, &c.nonce)),"led_salt":hex(&salt)}));
         key
     }
 }
@@ -81,6 +86,10 @@ impl Phone {
 #[test]
 fn claim_scan_join_over_socket() {
     let dir = tempdir("prov-v3");
+    // A fake LED class device: the claim must start blinking it.
+    std::fs::create_dir_all(dir.join("led")).unwrap();
+    std::fs::write(dir.join("led/trigger"), "none [mmc0]").unwrap();
+    std::fs::write(dir.join("led/brightness"), "0").unwrap();
     let _guard = start(&dir, true);
     let mut p = Phone::connect(&dir, "AA:BB:CC:DD:EE:01");
     assert_eq!(p.send(json!({"op":"device.info"}))["protocol"], 3);
@@ -89,6 +98,15 @@ fn claim_scan_join_over_socket() {
     assert_ne!(first.device_key, p.challenge().device_key, "fresh device key per challenge");
     let key = p.claim("first-phone");
     assert_eq!(p.send(json!({"op":"pairing.challenge"})), json!({"state":"CLAIMED"}));
+    let mut blinking = false;
+    for _ in 0..100 {
+        if std::fs::read_to_string(dir.join("led/trigger")).unwrap() == "none" { blinking = true; break; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(blinking, "the claim takes the LED over to blink its code");
+    let n = p.nonce("operation.challenge");
+    let r = p.send(json!({"op":"device.identify","proof":hex(&operation_proof(&key, &n, "device.identify", b""))}));
+    assert_eq!(r["led"], true);
 
     let n = p.nonce("operation.challenge");
     let r = p.send(json!({"op":"wifi.scan","proof":hex(&operation_proof(&key, &n, "wifi.scan", b""))}));

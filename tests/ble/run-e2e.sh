@@ -64,8 +64,10 @@ test -e /sys/class/bluetooth/hci1 || { echo "virtual controllers missing"; cat "
 sudo btmon -w "$logs/btmon.snoop" >/dev/null 2>&1 & pids+=($!)
 start_bluetoothd
 
+# A fake LED class device: the claim must blink its code on it.
+mkdir -p "$work/led"; printf 'none [mmc0]' >"$work/led/trigger"; echo 0 >"$work/led/brightness"
 STEPHANIA_PROVISION_SOCKET="$work/provisioning.sock" STEPHANIA_CREDENTIALS_DIR="$work" \
-  STEPHANIA_NETWORK_BACKEND=virtual \
+  STEPHANIA_NETWORK_BACKEND=virtual STEPHANIA_LED="$work/led" \
   "$target/stephania-provision" >"$logs/provision.log" 2>&1 & pids+=($!)
 for _ in $(seq 50); do [ -S "$work/provisioning.sock" ] && break; sleep 0.1; done
 
@@ -100,6 +102,11 @@ run_client() {
 }
 
 run_client claim
+grep -q "claim blink codes on $work/led" "$logs/provision.log" || { echo "stephania-provision did not use the LED"; dump; exit 1; }
+# The sequence takes a few seconds and ends by handing the LED back.
+for _ in $(seq 150); do [ "$(cat "$work/led/trigger")" = mmc0 ] && break; sleep 0.1; done
+[ "$(cat "$work/led/trigger")" = mmc0 ] || { echo "LED trigger not restored after the blink code"; dump; exit 1; }
+echo "PASS the claim blinked the LED and restored its trigger"
 
 echo "== restarting bluetoothd (adapter must self-heal)"
 sudo pkill -x bluetoothd

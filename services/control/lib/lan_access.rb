@@ -30,8 +30,13 @@ class LanAccess
 
   def configured? = !@tokens_path.nil?
 
-  # The device CA certificate (public; crate::pki writes it 0644).
-  def ca_path = @pki_dir && File.join(@pki_dir, "ca.pem")
+  # The PC CA certificate, the root PCs install (public; crate::pki
+  # writes it 0644). It certifies only the device name.
+  def pc_ca_path = @pki_dir && File.join(@pki_dir, "pc-ca.pem")
+
+  # The pinned device CA (Connect, stephctl). Not meant to be installed as
+  # a root: it also certifies private addresses.
+  def device_ca_path = @pki_dir && File.join(@pki_dir, "ca.pem")
 
   # Hosts (lowercase, IPv6 without brackets) certified for LAN TLS.
   def hosts
