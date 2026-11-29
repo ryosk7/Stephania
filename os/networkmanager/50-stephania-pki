@@ -1,0 +1,14 @@
+#!/bin/sh
+# NetworkManager dispatcher script. Install as
+# /etc/NetworkManager/dispatcher.d/50-stephania-pki (root, 0755).
+#
+# When an interface comes up or its DHCP lease changes, re-run stephania-pki
+# right away instead of waiting for stephania-pki.timer (up to 5 min), so
+# the LAN certificate and endpoint.json list the new address. An enrollment
+# right after a Wi-Fi join over BLE waits for this (management.enroll), and
+# the phone gets an address URL besides <host>.local, for networks where
+# mDNS does not pass.
+case "$2" in
+  up|dhcp4-change|dhcp6-change) exec systemctl start --no-block stephania-pki.service ;;
+esac
+exit 0

@@ -77,6 +77,12 @@ mod unix {
         }
     }
 
+    /// How long an enroll right after a Wi-Fi join waits for stephania-pki
+    /// (started by the NetworkManager dispatcher) to certify the new address,
+    /// so the phone also gets an address URL where mDNS does not pass. The
+    /// phone's enroll timeout is 15 s.
+    const ENROLL_ADDRESS_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
     pub fn run() -> Result<(), String> {
         let socket = env_path("STEPHANIA_PROVISION_SOCKET", "/run/stephania/provisioning.sock");
         let credentials = env_path("STEPHANIA_CREDENTIALS_DIR", "/data/stephania/credentials");
@@ -115,7 +121,8 @@ mod unix {
             "nm" => {
                 let iface = std::env::var("STEPHANIA_WIFI_INTERFACE").unwrap_or_else(|_| "wlan0".into());
                 let backend = stephania::nm_dbus::NetworkManagerDbus::new(&iface)?;
-                serve(&socket, &policy, RpcService::new(ownership, backend, store).with_management(management).with_indicator(indicator()))
+                serve(&socket, &policy, RpcService::new(ownership, backend, store).with_management(management).with_indicator(indicator())
+                    .with_address_wait(Box::new(stephania::pki::interface_addresses), ENROLL_ADDRESS_WAIT))
             }
             "nmcli" => {
                 let secrets_dir = env_path("STEPHANIA_PROVISION_RUNTIME", "/run/stephania/provision");
@@ -123,7 +130,8 @@ mod unix {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("runtime dir: {e}"))?;
                 let iface = std::env::var("STEPHANIA_WIFI_INTERFACE").unwrap_or_else(|_| "wlan0".into());
-                serve(&socket, &policy, RpcService::new(ownership, NetworkManagerBackend { runner: Nmcli, interface: iface, secrets_dir }, store).with_management(management).with_indicator(indicator()))
+                serve(&socket, &policy, RpcService::new(ownership, NetworkManagerBackend { runner: Nmcli, interface: iface, secrets_dir }, store).with_management(management).with_indicator(indicator())
+                    .with_address_wait(Box::new(stephania::pki::interface_addresses), ENROLL_ADDRESS_WAIT))
             }
             #[cfg(feature = "ci-virtual")]
             "virtual" => serve(&socket, &policy, RpcService::new(ownership, VirtualNetwork, store).with_management(management).with_indicator(indicator())),
