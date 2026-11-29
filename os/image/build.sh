@@ -49,9 +49,12 @@ kernel=${STEPHANIA_IMAGE_KERNEL:-$default_kernel}
 # Pi 5 radio: the CYW43455 Wi-Fi chip (brcmfmac) loads its firmware from
 # Raspberry Pi's firmware-brcm80211 (Debian main has none). Without it there
 # is no wlan0, so Wi-Fi setup over BLE can neither scan nor join.
-# wireless-regdb is cfg80211's regulatory database. QEMU has no radio.
+# NetworkManager scans and joins through wpa_supplicant, and both it and
+# wireless-regdb (cfg80211's regulatory database) are only Recommends of
+# network-manager, which the build does not install. Without wpasupplicant
+# the Wi-Fi device stays unavailable. QEMU has no radio.
 hw_packages=
-if [ "$variant" = pi ]; then hw_packages=firmware-brcm80211,wireless-regdb; fi
+if [ "$variant" = pi ]; then hw_packages=firmware-brcm80211,wireless-regdb,wpasupplicant; fi
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$(dirname "$0")" log -1 --format=%ct 2>/dev/null || date +%s)}
 extra=${STEPHANIA_IMAGE_EXTRA:-libasound2t64,libx264-164,libavcodec61,libavutil59}
 version=${STEPHANIA_IMAGE_VERSION:-0.0.0-dev}

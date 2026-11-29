@@ -65,3 +65,9 @@ missing = [base + ext for ext in (".bin", ".txt", ".clm_blob") if resolve(base +
 if missing: sys.exit("unresolved: " + ", ".join(missing))
 PY
 echo "PASS Pi 5 Wi-Fi firmware (firmware-brcm80211 from the Raspberry Pi archive) and wireless-regdb"
+# NetworkManager reaches wpa_supplicant by D-Bus activation; without it the
+# Wi-Fi device is "unavailable" and never scans.
+awk -F'\t' '$1 == "wpasupplicant" {found=1} END {exit !found}' "$d/dpkg.tsv" || fail "wpasupplicant not installed"
+[ -x "$r/usr/sbin/wpa_supplicant" ] || fail "wpa_supplicant binary missing"
+[ -f "$r/usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service" ] || fail "wpa_supplicant D-Bus activation file missing"
+echo "PASS wpa_supplicant installed and D-Bus activatable"
