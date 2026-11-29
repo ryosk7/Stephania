@@ -1251,11 +1251,13 @@ class Control < Sinatra::Base
     ""
   end
 
-  # Device CA certificate (public, no credentials). Browsers on a PC need it
-  # installed; the phone app shows the SHA-256 it received sealed over BLE so
-  # the user can compare before trusting it (docs/AUTH.md).
+  # PC CA certificate (public, no credentials): the root a PC installs to
+  # open the Studio by name. The trusted way to get it is the file Connect
+  # shares from the phone (it fetched it over the pinned connection); this
+  # download is the fallback, compared against the fingerprint Connect shows
+  # (docs/AUTH.md). It certifies only <host>.local (crate::pki).
   get "/ca.pem" do
-    path = settings.lan&.ca_path
+    path = settings.lan&.pc_ca_path
     fail_with 404, "not_found", "device PKI is not configured" unless path && File.file?(path)
     headers "Content-Disposition" => 'attachment; filename="stephania-ca.pem"'
     send_file path, type: "application/x-pem-file"
@@ -1265,7 +1267,7 @@ class Control < Sinatra::Base
   # SHA256` (Windows) or `shasum -a 256` prints exactly the SHA-256 the phone
   # app shows, and double-clicking it opens the system certificate dialog.
   get "/ca.crt" do
-    path = settings.lan&.ca_path
+    path = settings.lan&.pc_ca_path
     fail_with 404, "not_found", "device PKI is not configured" unless path && File.file?(path)
     der = begin
       OpenSSL::X509::Certificate.new(File.read(path, 65_536)).to_der
@@ -1275,6 +1277,14 @@ class Control < Sinatra::Base
     headers "Content-Disposition" => 'attachment; filename="stephania-ca.crt"'
     content_type "application/pkix-cert"
     der
+  end
+
+  # The pinned device CA, for `stephctl login` to pin after the person
+  # compares its fingerprint with Connect. Never installed as a root.
+  get "/device-ca.pem" do
+    path = settings.lan&.device_ca_path
+    fail_with 404, "not_found", "device PKI is not configured" unless path && File.file?(path)
+    send_file path, type: "application/x-pem-file"
   end
 
   get "/" do

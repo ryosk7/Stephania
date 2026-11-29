@@ -10,6 +10,10 @@ Status: proof-of-concept contract. It still needs independent security review an
 
 Version 3 replaced the v2 setup secret (a QR code made on a web page and copied onto the card) with a first-come claim. Version 2 had replaced the earlier multi-characteristic design (v1, never released) to remove common BlueZ and Linux BLE failure modes by design; see [BlueZ robustness](#bluez-robustness).
 
+**Revisions of v3** (additive; the service UUID and `protocol:3` are unchanged, and devices and phones of a release are updated together):
+- **v3.1, claim blink code:** `pairing.challenge` adds `led_commit`, `pairing.claim` adds `led_salt`, new op `device.identify`; the phone refuses to claim a device whose challenge has no `led_commit` (`unverifiable_device`) and sends no Wi-Fi password and enrolls nothing until the person confirmed the count. See [Device identity](#device-identity).
+- **v3.1, PC CA:** the `management.enroll` plaintext adds `pc_ca_sha256` (docs/AUTH.md).
+
 ## Principles
 - **Ownership is first come:** an unclaimed device belongs to the first phone that claims it. There is nothing to copy, print or scan. Whoever can write the microSD card controls the device anyway, and rewriting the card (or a factory reset with physical confirmation: an empty `factory-reset` file on the card's SELECTOR partition, consumed at boot, docs/AUTH.md) makes it claimable again.
 - **Key agreement, not a shared secret:** every `pairing.challenge` creates a fresh X25519 key on the device. The phone sends its own X25519 public key with the claim, and both sides derive the owner key from the shared secret. The owner key is never sent. A passive listener during the claim learns nothing; an active attacker in radio range at that moment could take the device first, and the owner then sees the device as taken in the app and rewrites the card. The exchange does not authenticate the device to the phone; see [Device identity](#device-identity).
@@ -53,14 +57,15 @@ A request is a UTF-8 JSON object with `op`; unknown keys are rejected. A failed 
 | op | Fields | Response | Replayed |
 |---|---|---|---|
 | `device.info` | — | `model, firmware, protocol:3, ownership, network` | no |
-| `pairing.challenge` | — | `{state:"PAIRING", nonce, device_key}` while unclaimed (a fresh X25519 key each time; the latest challenge wins, 120 s), else `{state}` | no |
-| `pairing.claim` | `owner_id, phone_key` | `{state:"CLAIMED", confirm}` (persisted before the response; `bad_key` for a key with no usable shared secret, `not_claimable` once owned) | yes |
+| `pairing.challenge` | — | `{state:"PAIRING", nonce, device_key, led_commit}` while unclaimed (a fresh X25519 key and LED salt each time; the latest challenge wins, 120 s), else `{state}` | no |
+| `pairing.claim` | `owner_id, phone_key` | `{state:"CLAIMED", confirm, led_salt}` (persisted before the response, then the LED blinks the code; `bad_key` for a key with no usable shared secret, `not_claimable` once owned) | yes |
+| `device.identify` | `proof` (payload `""`) | `{led, led_salt}`: the LED blinks the claim's code again; `led` is false when the device has no LED; `no_blink_code` for a claim made before blink codes | yes |
 | `operation.challenge` | — | `{nonce}` (single use, 120 s; see below) | no |
 | `wifi.scan` | `proof` (payload `""`) | `{networks:[{ssid,rssi,security}]}`: up to 40, strongest per SSID and security (an open and a secured network with the same name are both listed), `scan_error` on failure | yes |
 | `wifi.configure` | `sealed, proof` (payload = `sealed`) | `{state:"CONNECTED"\|"FAILED"}`; `weaker_security` for `open` when the last scan saw the SSID with security | yes |
 | `network.status` | — | `{state, wired, last_error?}`; `wired` is true while Ethernet is connected | no |
 | `management.endpoint` | — | `{available}`: whether LAN TLS is set up (unauthenticated hint; carries no URL or pin) | no |
-| `management.enroll` | `proof` (payload `""`) | `{sealed}`; plaintext `{token, token_id, urls, ca_sha256, otp_secret?}`; `management_unavailable` until the device PKI has published an endpoint | yes |
+| `management.enroll` | `proof` (payload `""`) | `{sealed}`; plaintext `{token, token_id, urls, ca_sha256, pc_ca_sha256?, otp_secret?}`; `management_unavailable` until the device PKI has published an endpoint | yes |
 
 **Replay:** for operations marked "yes", the device caches the response for 60 s (8 entries), keyed by SHA-256 of `message_id ‖ request bytes`. An identical retry, even from a new BLE address after reconnecting, returns the original response without re-running the operation. Clients **must** retry with the same message id and identical bytes after a transport failure. A new id is a new request.
 - Only requests whose bytes already bind a fresh value are cached: `pairing.claim` carries the phone's fresh X25519 key, and every owner operation carries a proof over a single-use nonce. A cached response is therefore never served to an unrelated request, even when a later session (or another central) reuses the same message id, and unauthenticated requests cannot evict cached entries.
@@ -77,10 +82,12 @@ A request is a UTF-8 JSON object with `op`; unknown keys are rejected. A failed 
 | shared | `X25519(device private, phone_key) = X25519(phone private, device_key)`; all-zero results are refused (`bad_key`) |
 | owner key | `MAC(shared, "stephania-owner-key-v2", nonce, owner_id, device_key, phone_key)`: derived on both sides, never sent |
 | confirm | `MAC(owner_key, "stephania-claim-confirm-v1", nonce)`: the phone checks it to know both sides hold the same key |
+| led_commit | `MAC(led_salt, "stephania-led-commit-v1")`; `led_salt` is 32 fresh random bytes per challenge, revealed only after the claim is stored |
+| blink code | `2 + u32be(MAC(owner_key, "stephania-led-confirm-v1", nonce, led_salt)[0..4]) mod 5`: the activity LED blinks 2 to 6 times |
 | operation proof | `MAC(owner_key, "stephania-operation-v1", op_nonce, operation, payload)` |
 | sealed | `ChaCha20-Poly1305(key = MAC(owner_key, "stephania-seal-v1"), nonce = op_nonce[0..12], aad = operation).encrypt(plaintext)` |
 
-`management.enroll` seals its *response* the same way (operation `"management.enroll"`, the request carries no sealed payload, so the nonce is still used once). The phone keeps `token` in secure storage and accepts a LAN server only if its certificate chain ends in the CA whose DER SHA-256 is `ca_sha256`. The device keeps only SHA-256(token); a factory reset clears every token.
+`management.enroll` seals its *response* the same way (operation `"management.enroll"`, the request carries no sealed payload, so the nonce is still used once). The phone keeps `token` in secure storage and accepts a LAN server only if its certificate chain ends in the CA whose DER SHA-256 is `pc_ca_sha256` (for the device name, which the device answers with the PC CA chain) or `ca_sha256` (for addresses). `pc_ca_sha256` is absent until the device PKI has made the PC CA; the phone then pins `ca_sha256` everywhere. The device keeps only SHA-256(token); a factory reset clears every token.
 
 `otp_secret` (base64 of 20 bytes) is the maintenance code secret (docs/MAINTENANCE.md): the phone keeps it with the token and shows RFC 6238 codes (SHA-1, 6 digits, 30 s) from it. Every enrollment rotates it in `stephania-maint`, so codes from an earlier enrollment stop working and an open maintenance window is closed; an identical retry replays the same secret. It is absent when the image has no maintenance service or the service did not answer; LAN access is enrolled either way.
 
@@ -108,29 +115,37 @@ Vectors are computed independently in Python (`fixtures/ble/generate.py`, `--che
 If BlueZ itself proves unsuitable on hardware, the adapter process can be replaced without touching the device core or the app. The options are a different host stack over HCI, or a BLE MCU over UART. Only `services/ble` changes.
 
 ## Device identity
-The claim authenticates the phone to the device, not the device to the phone. A peripheral that advertises the service UUID and answers `device.info` with `UNCLAIMED` is the other end of the X25519 exchange, so it computes a valid `confirm`. If the person picks it instead of their device, it receives the owner key's seal: it can open the Wi-Fi password sent by `wifi.configure` and answer `management.enroll` with its own URLs and CA pin.
+The claim alone authenticates the phone to the device, not the device to the phone. A peripheral that advertises the service UUID and answers `device.info` with `UNCLAIMED` is the other end of the X25519 exchange, so it computes a valid `confirm`. If the person picks it instead of their device, it would receive the owner key's seal: it could open the Wi-Fi password sent by `wifi.configure` and answer `management.enroll` with its own URLs and CA pin.
 
-The device has no display or other user-visible output during setup (HDMI is an input, Studio is only reachable once it is on the LAN), so there is nothing a short authentication string could be compared with. The app mitigates instead:
-- **Wired first:** with an Ethernet cable connected the app skips Wi-Fi setup, so no Wi-Fi password is ever sent over Bluetooth. The app recommends this.
-- **Explicit confirmation:** before a Wi-Fi password is sent, the person must confirm that the named device is theirs, right there, and the only Stephania nearby. Open networks need no confirmation (nothing secret is sent).
+**Claim blink code.** After a claim is stored, the device blinks its green activity LED (the Raspberry Pi's `ACT`, `led0` on older kernels; `STEPHANIA_LED` selects another LED class device or `none`) as many times as the blink code says, after a short dark pause, and then hands the LED back to its kernel trigger. Connect computes the same count and asks "How many times did the green light on your Stephania blink?" before it sends any Wi-Fi password and before `management.enroll`. A wrong answer is explained and can be retried after `device.identify` blinks the code again; after three wrong answers setup stops. The phone stores the challenge nonce and `led_commit` with its pending owner key, so a claim whose response was lost is still checked (`device.identify` returns `led_salt`, which the phone checks against the commitment).
+
+Why it holds:
+- An impostor cannot blink the LED of the device in front of the person. A device with no LED, or one that is not the impostor's claim, shows nothing or another count.
+- An impostor that relays (claims the real device itself and lets it blink) must make the real device's count equal the phone's. The phone's count depends on the phone's fresh key, sent after the impostor committed its challenge values; the real device's count depends on a salt the impostor sees only after its claim on the real device is stored, and a stored claim cannot be undone over BLE. So the impostor cannot choose either count and gets one guess at 1 in 5 per real device it takes over; that device then reports `CLAIMED` to its owner, who notices and rewrites the card.
+- The device keeps the code with the claim (`ownership.json`), so it survives a restart until the person confirms it.
+
+The image's udev rule (`systemd/stephania-led.rules`) lets the `stephania-provision` group write only the LED's `trigger` and `brightness`; `stephania-provision.service` keeps the rest of `/sys` read-only. Without an LED the device logs that the code is not shown and `device.identify` reports `led:false`; such a device cannot be confirmed and must be set up with a cable.
+
+The app also keeps its earlier safeguards:
+- **Wired first:** with an Ethernet cable connected the app skips Wi-Fi setup, so no Wi-Fi password is ever sent over Bluetooth. The blink code is still confirmed before enrollment.
 - **Look-alikes:** the setup sheet warns when more than one device advertises the same name.
 - **Known devices:** a device this phone already holds an owner key for that now reports `UNCLAIMED` (a factory reset, a rewritten card, or a device imitating it with a cloned address) is not claimed until the person explicitly confirms they reset the device or rewrote its card; until then the existing key is kept.
-- **Lost claim response:** the phone stores the derived key as pending before sending `pairing.claim`, uses it if the device turns out to be claimed, and promotes it once a sealed response opens under it.
+- **Lost claim response:** the phone stores the derived key and the LED check as pending before sending `pairing.claim`, uses them if the device turns out to be claimed, and promotes the key once a sealed response opens under it.
 
-Residual risk: a person who picks an impostor and confirms anyway gives it the Wi-Fi password and enrolls it. Closing this needs a device-side output (for example a code on an attached screen, or a printed per-device key) and is an open item.
+Residual risk: 5 possible counts give a relaying impostor a 1 in 5 chance per device it takes over, and a person who ignores a mismatch or confirms without looking defeats the check. A longer code (more blinks or two rounds) would lower the first.
 
 ## Verification (CI)
 - **Core rules:** Rust unit tests cover replay (challenges never replayed, cache not evictable by unauthenticated requests), interleaved peers, per-address lockout, sealing, worst-case sizes and persistence ordering. `stephania-ble` unit tests cover the single-central gate.
 - **Device core over its socket:** `tests/provision_socket.rs` runs the real binary, including reconnect replay.
 - **TypeScript client and app transport:** both are tested against the real binary. The tests lose and duplicate responses on purpose and require recovery.
 - **`ble-e2e`, real BlueZ:** runs on two virtual LE controllers (`btvirt`).
-  - **Flow:** the Python client has a bad key refused, claims, replays, scans, fails and then succeeds a join, and has an unauthenticated operation rejected.
+  - **Flow:** the Python client has a bad key refused, claims (checking the LED commitment and the blink code, which the device blinks on a fake LED class device), has the code shown again, replays, scans, fails and then succeeds a join, and has an unauthenticated operation rejected.
   - **Self-heal:** bluetoothd is then restarted, and the supervised adapter must self-heal and serve the same owned device.
   - **Variants:** runs at the negotiated MTU and with 20-byte fragments.
 
-Not verified: real radios, phones, range and interference, and the on-board CYW43455.
+Not verified: real radios, phones, range and interference, the on-board CYW43455, and the ACT LED on real hardware (docs/QUALIFICATION.md Q-LAN).
 
 ## Open items
-- **Security:** independent security review; owner credential rotation and revocation; multiple owners; authenticating the device to the phone (a short authentication string or per-device key shown or printed on the device; see [Device identity](#device-identity)).
+- **Security:** independent security review; owner credential rotation and revocation; multiple owners; a longer blink code (see [Device identity](#device-identity)).
 - **Networking:** NetworkManager D-Bus adapter with PSK persistence; captive-portal detection.
 - **Phone and hardware:** phone-side behaviour on real iOS/Android; physical range tests.

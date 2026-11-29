@@ -96,6 +96,17 @@ mod unix {
             // where the image has no stephania-maint.
             otp: std::env::var_os("STEPHANIA_MAINT_SOCKET").filter(|v| !v.is_empty()).map(|v| OtpSource::Socket(v.into())),
         };
+        // The claim's blink code (contracts/ble-protocol.md, "Device identity").
+        let led_spec = std::env::var("STEPHANIA_LED").unwrap_or_else(|_| "auto".into());
+        let indicator = || -> Box<dyn stephania::led::Indicator> {
+            match stephania::led::SysfsLed::from_spec(&led_spec, std::path::Path::new("/sys/class/leds")) {
+                Some(led) => {
+                    eprintln!("stephania-provision: claim blink codes on {}", led.dir().display());
+                    Box::new(led)
+                }
+                None => Box::new(stephania::led::NoLed),
+            }
+        };
         let backend = std::env::var("STEPHANIA_NETWORK_BACKEND").unwrap_or_else(|_| "nm".into());
         match backend.as_str() {
             // Default: NetworkManager over D-Bus (stores the PSK for reboot
@@ -104,7 +115,7 @@ mod unix {
             "nm" => {
                 let iface = std::env::var("STEPHANIA_WIFI_INTERFACE").unwrap_or_else(|_| "wlan0".into());
                 let backend = stephania::nm_dbus::NetworkManagerDbus::new(&iface)?;
-                serve(&socket, &policy, RpcService::new(ownership, backend, store).with_management(management))
+                serve(&socket, &policy, RpcService::new(ownership, backend, store).with_management(management).with_indicator(indicator()))
             }
             "nmcli" => {
                 let secrets_dir = env_path("STEPHANIA_PROVISION_RUNTIME", "/run/stephania/provision");
@@ -112,10 +123,10 @@ mod unix {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("runtime dir: {e}"))?;
                 let iface = std::env::var("STEPHANIA_WIFI_INTERFACE").unwrap_or_else(|_| "wlan0".into());
-                serve(&socket, &policy, RpcService::new(ownership, NetworkManagerBackend { runner: Nmcli, interface: iface, secrets_dir }, store).with_management(management))
+                serve(&socket, &policy, RpcService::new(ownership, NetworkManagerBackend { runner: Nmcli, interface: iface, secrets_dir }, store).with_management(management).with_indicator(indicator()))
             }
             #[cfg(feature = "ci-virtual")]
-            "virtual" => serve(&socket, &policy, RpcService::new(ownership, VirtualNetwork, store).with_management(management)),
+            "virtual" => serve(&socket, &policy, RpcService::new(ownership, VirtualNetwork, store).with_management(management).with_indicator(indicator())),
             other => Err(format!("unsupported STEPHANIA_NETWORK_BACKEND: {other}")),
         }
     }

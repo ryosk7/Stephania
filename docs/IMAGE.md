@@ -35,7 +35,7 @@ Each device picks `stephania-<4 hex>` once and keeps it on `/data`
 device certificate names a stable host and two boxes never collide on
 `.local`. Avahi publishes the host name plus `_https._tcp` and
 `_stephania._tcp` on port 9443 (`os/avahi/stephania.service`, TXT `api=/api/v1`,
-`ca=/ca.pem`). The smoke test checks the persisted name, the certificate
+`ca=/ca.pem`, the PC CA). The smoke test checks the persisted name, the certificate
 host, the DNS-SD record and name resolution.
 
 ## Layout and root filesystem

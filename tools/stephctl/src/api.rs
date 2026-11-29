@@ -1,6 +1,8 @@
 //! HTTPS to the device's control plane (port 9443), trusting only the
 //! pinned device CA: no system trust store, no fallback. The one exception
-//! is the first fetch of `/ca.pem`, whose fingerprint the user confirms.
+//! is the first fetch of `/device-ca.pem`, whose fingerprint the user
+//! confirms. No SNI is sent: a ClientHello that names the device gets the
+//! PC CA chain (for browsers), every other one the pinned chain.
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,13 +36,17 @@ fn agent(tls: TlsConfig) -> ureq::Agent {
         .into()
 }
 
-/// First contact only: download the CA certificate without verifying the
-/// server, so its fingerprint can be shown and compared with Connect.
+/// First contact only: download the device CA certificate without
+/// verifying the server, so its fingerprint can be shown and compared with
+/// Connect. Devices from before the PC CA serve it as `/ca.pem`.
 pub fn fetch_ca_unverified(address: &str, port: u16) -> Result<String, String> {
-    let agent = agent(TlsConfig::builder().disable_verification(true).build());
-    let mut resp = agent.get(&format!("{}/ca.pem", base_url(address, port))).call().map_err(|e| e.to_string())?;
+    let agent = agent(TlsConfig::builder().disable_verification(true).use_sni(false).build());
+    let mut resp = agent.get(&format!("{}/device-ca.pem", base_url(address, port))).call().map_err(|e| e.to_string())?;
+    if resp.status().as_u16() == 404 {
+        resp = agent.get(&format!("{}/ca.pem", base_url(address, port))).call().map_err(|e| e.to_string())?;
+    }
     if resp.status().as_u16() != 200 {
-        return Err(format!("{} answered {} for /ca.pem", address, resp.status().as_u16()));
+        return Err(format!("{} answered {} for /device-ca.pem", address, resp.status().as_u16()));
     }
     let pem = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     pem_to_der(&pem).ok_or("the device sent no certificate")?;
@@ -73,7 +79,7 @@ impl Client {
     pub fn new(ca_pem: &str, address: &str, port: u16) -> Result<Self, String> {
         let der = pem_to_der(ca_pem).ok_or("pinned CA is not a PEM certificate")?;
         let roots = RootCerts::Specific(Arc::new(vec![Certificate::from_der(&der).to_owned()]));
-        Ok(Self { agent: agent(TlsConfig::builder().root_certs(roots).build()), base: base_url(address, port) })
+        Ok(Self { agent: agent(TlsConfig::builder().root_certs(roots).use_sni(false).build()), base: base_url(address, port) })
     }
 
     /// One request. `session` adds the cookie, and the CSRF token on

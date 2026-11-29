@@ -5,14 +5,21 @@
 // so a lost claim response never leaves the phone without it.
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
-import {fromHex, toHex, type ProvisioningSession} from '@stephania/provisioning-client';
+import {fromHex, toHex, type LedCheck, type ProvisioningSession} from '@stephania/provisioning-client';
 
 /**
  * `pendingKey`: the session uses a key whose claim was never confirmed; it
- * is promoted once an operation sealed under it succeeds. `identityConfirmed`:
- * the person confirmed this is their device before a Wi-Fi password is sent.
+ * is promoted once an operation sealed under it succeeds.
+ * `blinks`: how often the device's activity LED blinks for this claim
+ * (contracts/ble-protocol.md, "Device identity"); `ledCheck` lets the
+ * device show it again. `identityConfirmed`: the person counted the same
+ * number on the device in front of them, so a Wi-Fi password may be sent
+ * and LAN access enrolled.
  */
-export type ActiveSetup = {deviceId: string; name: string; session: ProvisioningSession; pendingKey?: Uint8Array; identityConfirmed?: boolean};
+export type ActiveSetup = {
+  deviceId: string; name: string; session: ProvisioningSession; pendingKey?: Uint8Array;
+  blinks?: number; ledCheck?: LedCheck; identityConfirmed?: boolean;
+};
 let active: ActiveSetup | undefined;
 
 export const setActive = (a: ActiveSetup | undefined) => { active = a; };
@@ -21,6 +28,7 @@ export const activeSession = () => active;
 // SecureStore keys allow [A-Za-z0-9._-]; Android device ids contain ':'.
 const keyFor = (deviceId: string) => 'stephania.owner.' + toHex(new TextEncoder().encode(deviceId));
 const pendingKeyFor = (deviceId: string) => 'stephania.owner-pending.' + toHex(new TextEncoder().encode(deviceId));
+const ledCheckFor = (deviceId: string) => 'stephania.led-check.' + toHex(new TextEncoder().encode(deviceId));
 const opts = {keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
 
 export async function saveOwnerKey(deviceId: string, key: Uint8Array) {
@@ -46,6 +54,25 @@ export async function loadPendingOwnerKey(deviceId: string): Promise<Uint8Array 
 export async function promoteOwnerKey(deviceId: string, key: Uint8Array) {
   await saveOwnerKey(deviceId, key);
   await SecureStore.deleteItemAsync(pendingKeyFor(deviceId));
+}
+
+/**
+ * The blink code of a claim the person has not confirmed yet. Kept until
+ * they do, so an interrupted setup asks again before any Wi-Fi password.
+ */
+export async function saveLedCheck(deviceId: string, check: LedCheck) {
+  await SecureStore.setItemAsync(ledCheckFor(deviceId), JSON.stringify({nonce: toHex(check.nonce), commit: toHex(check.commit)}), opts);
+}
+
+export async function loadLedCheck(deviceId: string): Promise<LedCheck | null> {
+  const v = await SecureStore.getItemAsync(ledCheckFor(deviceId));
+  if (!v) return null;
+  const {nonce, commit} = JSON.parse(v) as {nonce: string; commit: string};
+  return {nonce: fromHex(nonce), commit: fromHex(commit)};
+}
+
+export async function clearLedCheck(deviceId: string) {
+  await SecureStore.deleteItemAsync(ledCheckFor(deviceId));
 }
 
 /** Stable per-install owner id (shown to the device; not secret). */

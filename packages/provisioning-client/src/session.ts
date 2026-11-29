@@ -2,7 +2,7 @@
 // One request/response channel; the transport carries a complete request
 // message and returns the complete response (fragmentation, indications and
 // reassembly are the transport's job).
-import {claimConfirmation, deriveOwnerKey, fromHex, open, operationProof, OWNER_ID, seal, toHex, x25519PublicKey, x25519Shared} from './crypto';
+import {claimConfirmation, deriveOwnerKey, fromHex, ledBlinks, ledCommitment, open, operationProof, OWNER_ID, seal, toHex, x25519PublicKey, x25519Shared} from './crypto';
 
 export const UUID = {
   service: '7c3b0200-5d1e-4a6f-9b0e-3a1f2c4d5e60',
@@ -36,7 +36,19 @@ export type ScanNetwork = {ssid: string; rssi: number; security: string};
  * (docs/MAINTENANCE.md): absent when the device has no maintenance service.
  * Each enrollment rotates it, so only the latest phone's codes work.
  */
-export type ManagementEnrollment = {token: string; tokenId: string; urls: string[]; caSha256: string; otpSecret?: string};
+/**
+ * `pcCaSha256`: the PC CA (the root a PC installs; the device serves its
+ * chain to connections that name it). Absent from devices older than it.
+ */
+export type ManagementEnrollment = {token: string; tokenId: string; urls: string[]; caSha256: string; pcCaSha256?: string; otpSecret?: string};
+
+/**
+ * What the phone keeps from a claim to check the device's LED blink code
+ * later: the challenge nonce and the device's commitment to its salt.
+ */
+export type LedCheck = {nonce: Uint8Array; commit: Uint8Array};
+
+const HEX32 = /^[0-9a-f]{64}$/;
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
@@ -58,6 +70,8 @@ export class ProvisioningSession {
   // earlier one (the device's replay cache is keyed by id and bytes).
   private messageId = Math.floor(Math.random() * 255);
   private ownerKey?: Uint8Array;
+  /** Set by `claim`: how often the device's LED should blink, and how to check it again. */
+  claimBlinks?: {blinks: number; check: LedCheck};
 
   constructor(private readonly transport: BleTransport, private readonly retries = 2) {}
 
@@ -96,25 +110,43 @@ export class ProvisioningSession {
    * keeps it in secure storage. `privateKey` is 32 fresh random bytes (the
    * caller supplies them so React Native can use its native random source).
    *
-   * `beforeClaim` receives the derived owner key before the claim is sent,
-   * so the caller can store it as pending: if the device stores the claim
-   * but its response is lost, the phone still holds the key.
+   * `beforeClaim` receives the derived owner key and the LED check before
+   * the claim is sent, so the caller can store them as pending: if the
+   * device stores the claim but its response is lost, the phone still
+   * holds the key and can still check the blink code (`identify`).
+   *
+   * A device that offers no LED commitment cannot be told apart from a
+   * look-alike, so it is not claimed (`unverifiable_device`).
    */
-  async claim(ownerId: string, privateKey: Uint8Array, beforeClaim?: (ownerKey: Uint8Array) => Promise<void>): Promise<Uint8Array> {
+  async claim(ownerId: string, privateKey: Uint8Array, beforeClaim?: (ownerKey: Uint8Array, check: LedCheck) => Promise<void>): Promise<Uint8Array> {
     if (!OWNER_ID.test(ownerId)) throw new ProvisioningError('invalid_owner_id');
     if (privateKey.length !== 32) throw new ProvisioningError('invalid_key');
     const challenge = await this.call({op: 'pairing.challenge'});
     if (challenge.state !== 'PAIRING' || typeof challenge.nonce !== 'string' || typeof challenge.device_key !== 'string') {
       throw new ProvisioningError(challenge.state === 'CLAIMED' ? 'already_claimed' : 'not_claimable');
     }
+    if (typeof challenge.led_commit !== 'string' || !HEX32.test(challenge.led_commit)) throw new ProvisioningError('unverifiable_device');
     const nonce = fromHex(challenge.nonce), deviceKey = fromHex(challenge.device_key);
+    const check: LedCheck = {nonce, commit: fromHex(challenge.led_commit)};
     const phoneKey = x25519PublicKey(privateKey);
     const ownerKey = deriveOwnerKey(x25519Shared(privateKey, deviceKey), nonce, ownerId, deviceKey, phoneKey);
-    await beforeClaim?.(ownerKey);
+    await beforeClaim?.(ownerKey, check);
     const r = await this.call({op: 'pairing.claim', owner_id: ownerId, phone_key: toHex(phoneKey)});
     if (r.state !== 'CLAIMED' || r.confirm !== toHex(claimConfirmation(ownerKey, nonce))) throw new ProvisioningError('claim_failed');
     this.ownerKey = ownerKey;
+    this.claimBlinks = {blinks: blinksFor(ownerKey, check, r.led_salt), check};
     return ownerKey;
+  }
+
+  /**
+   * Owner-only: the device blinks its LED again with the claim's code.
+   * Returns how many blinks the person should see (from `check`, which the
+   * phone kept from the claim) and whether the device has an LED.
+   */
+  async identify(check: LedCheck): Promise<{blinks: number; led: boolean}> {
+    const nonce = await this.operationNonce();
+    const r = await this.call({op: 'device.identify', proof: toHex(operationProof(this.ownerKey!, nonce, 'device.identify', new Uint8Array()))});
+    return {blinks: blinksFor(this.ownerKey!, check, r.led_salt), led: r.led === true};
   }
 
   /** Whether the device has a working cable connection (Wi-Fi setup can be skipped). */
@@ -167,10 +199,22 @@ export class ProvisioningSession {
       throw new ProvisioningError('invalid_response');
     }
     const enrollment: ManagementEnrollment = {token: v.token, tokenId: v.token_id, urls, caSha256: v.ca_sha256};
+    if (v.pc_ca_sha256 !== undefined) {
+      if (typeof v.pc_ca_sha256 !== 'string' || !HEX32.test(v.pc_ca_sha256)) throw new ProvisioningError('invalid_response');
+      enrollment.pcCaSha256 = v.pc_ca_sha256;
+    }
     if (v.otp_secret !== undefined) {
       if (typeof v.otp_secret !== 'string' || !/^[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=$/.test(v.otp_secret)) throw new ProvisioningError('invalid_response');
       enrollment.otpSecret = v.otp_secret;
     }
     return enrollment;
   }
+}
+
+/** The blink count for a revealed salt; the salt must match the commitment. */
+function blinksFor(ownerKey: Uint8Array, check: LedCheck, salt: unknown): number {
+  if (typeof salt !== 'string' || !HEX32.test(salt)) throw new ProvisioningError('claim_failed');
+  const s = fromHex(salt);
+  if (toHex(ledCommitment(s)) !== toHex(check.commit)) throw new ProvisioningError('claim_failed');
+  return ledBlinks(ownerKey, check.nonce, s);
 }

@@ -47,13 +47,23 @@ class LanAccessTest < Minitest::Test
   end
 
   def test_ca_certificate_is_served_without_credentials_over_lan_tls_only
+    File.write(File.join(@dir, "pc-ca.pem"), "-----BEGIN CERTIFICATE-----\nPCPC\n-----END CERTIFICATE-----\n")
     File.write(File.join(@dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
     get "/ca.pem", {}, {"HTTP_HOST" => "stephania-ab12.local", "HTTPS" => "on", "rack.url_scheme" => "https"}
     assert_equal 200, last_response.status
-    assert_includes last_response.body, "BEGIN CERTIFICATE"
+    assert_includes last_response.body, "PCPC", "PCs get the PC CA, not the pinned one"
     assert_match(/attachment/, last_response.headers["Content-Disposition"])
     get "/ca.pem", {}, {"HTTP_HOST" => "stephania-ab12.local"}
     assert_equal 403, last_response.status, "plain HTTP on the LAN is refused"
+    get "/device-ca.pem", {}, {"HTTP_HOST" => "192.168.1.20", "HTTPS" => "on", "rack.url_scheme" => "https"}
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, "AAAA", "stephctl pins the device CA"
+  end
+
+  def test_pc_ca_is_not_served_before_stephania_pki_created_it
+    File.write(File.join(@dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+    get "/ca.pem", {}, {"HTTP_HOST" => "stephania-ab12.local", "HTTPS" => "on", "rack.url_scheme" => "https"}
+    assert_equal 404, last_response.status, "the pinned CA is never offered for installation"
   end
 
   def test_ca_certificate_in_der_hashes_to_the_pinned_fingerprint
@@ -61,12 +71,12 @@ class LanAccessTest < Minitest::Test
     cert = OpenSSL::X509::Certificate.new
     cert.version = 2
     cert.serial = 1
-    cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=Stephania device CA stephania-ab12")
+    cert.subject = cert.issuer = OpenSSL::X509::Name.parse("/CN=Stephania PC CA stephania-ab12")
     cert.public_key = key
     cert.not_before = Time.now - 60
     cert.not_after = Time.now + 3600
     cert.sign(key, OpenSSL::Digest.new("SHA256"))
-    File.write(File.join(@dir, "ca.pem"), cert.to_pem)
+    File.write(File.join(@dir, "pc-ca.pem"), cert.to_pem)
     get "/ca.crt", {}, {"HTTP_HOST" => "stephania-ab12.local", "HTTPS" => "on", "rack.url_scheme" => "https"}
     assert_equal 200, last_response.status
     assert_equal "application/pkix-cert", last_response.content_type

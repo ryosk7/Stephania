@@ -4,12 +4,15 @@
 // `autoStart` (iOS 18: the system sheet already asked) setup runs at once.
 // Replacing the key of a device this phone already owns, and setting up
 // while two devices use the same name, both need the person's attention:
-// Bluetooth alone cannot tell the real device from one imitating it.
+// Bluetooth alone cannot tell the real device from one imitating it. After
+// a claim the person counts the device's LED blinks (BlinkCheck) before
+// anything else happens.
 import {router} from 'expo-router';
 import {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent} from 'react-native';
 import {ProvisioningError} from '@stephania/provisioning-client';
 import {Footnote, Notice, PrimaryButton, SecondaryButton, Sheet, Title, useColor} from '@/shared/ui';
+import {BlinkCheck} from './blink-check';
 import {DeviceArt} from './device-art';
 import {describeSetupError} from './errors';
 import {finishSetup, openDevice} from './flow';
@@ -17,7 +20,8 @@ import type {NearbyDevice} from './use-nearby';
 
 const CARD = 220, GAP = 20;
 
-type Phase = {kind: 'idle'} | {kind: 'busy'; label: string} | {kind: 'error'; message: string; replace?: NearbyDevice};
+type Phase = {kind: 'idle'} | {kind: 'busy'; label: string} | {kind: 'error'; message: string; replace?: NearbyDevice}
+  | {kind: 'blinks'; device: NearbyDevice; online: boolean};
 
 /** Names advertised by more than one device: one of them may be imitating the other. */
 export function duplicateNames(devices: NearbyDevice[]): string[] {
@@ -44,7 +48,17 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
   async function setUp(d: NearbyDevice, replaceOwnerKey = false) {
     setPhase({kind: 'busy', label: `Setting up ${d.name}`});
     try {
-      const {online} = await openDevice(d.id, d.name, {replaceOwnerKey});
+      const {online, confirm} = await openDevice(d.id, d.name, {replaceOwnerKey});
+      if (confirm) { setPhase({kind: 'blinks', device: d, online}); return; }
+      await proceed(online);
+    } catch (e) {
+      const replace = e instanceof ProvisioningError && e.code === 'owner_key_exists' ? d : undefined;
+      setPhase({kind: 'error', message: describeSetupError(e), replace});
+    }
+  }
+
+  async function proceed(online: boolean) {
+    try {
       if (online) {
         setPhase({kind: 'busy', label: 'Setting up secure access'});
         const id = await finishSetup();
@@ -55,14 +69,13 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
         router.push('/setup/wifi');
       }
     } catch (e) {
-      const replace = e instanceof ProvisioningError && e.code === 'owner_key_exists' ? d : undefined;
-      setPhase({kind: 'error', message: describeSetupError(e), replace});
+      setPhase({kind: 'error', message: describeSetupError(e)});
     }
   }
 
   const twins = duplicateNames(devices);
 
-  const busy = phase.kind === 'busy';
+  const busy = phase.kind === 'busy' || phase.kind === 'blinks';
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) =>
     setIndex(Math.max(0, Math.min(devices.length - 1, Math.round(e.nativeEvent.contentOffset.x / (CARD + GAP)))));
   const card = (d: NearbyDevice, i: number) => (
@@ -77,7 +90,7 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
   );
 
   return (
-    <Sheet visible={visible} onClose={busy ? () => {} : onClose} bare>
+    <Sheet visible={visible} onClose={phase.kind === 'busy' ? () => {} : onClose} bare>
       {devices.length === 0 ? (
         <View className="items-center gap-3.5 py-2">
           <DeviceArt />
@@ -103,8 +116,13 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
         <Notice tone="warning">{`More than one device is called ${twins.join(', ')}. One of them may be imitating a Stephania device: set up with a LAN cable, or move away from other devices and try again.`}</Notice>
       )}
       {(phase.kind === 'error' || scanError !== '') && <Notice tone="warning">{phase.kind === 'error' ? phase.message : scanError}</Notice>}
-      {busy && <Footnote className="text-center">{phase.label}…</Footnote>}
-      {phase.kind === 'error' && phase.replace ? (
+      {phase.kind === 'busy' && <Footnote className="text-center">{phase.label}…</Footnote>}
+      {phase.kind === 'blinks' ? (
+        <BlinkCheck name={phase.device.name} onConfirmed={() => {
+          setPhase({kind: 'busy', label: phase.online ? 'Setting up secure access' : 'Opening Wi-Fi setup'});
+          void proceed(phase.online);
+        }} />
+      ) : phase.kind === 'error' && phase.replace ? (
         <SecondaryButton title="I reset it or rewrote its card: set up again" accessibilityLabel={`Replace this phone's key for ${phase.replace.name} and set it up again`}
           onPress={() => void setUp(phase.replace!, true)} />
       ) : device && (

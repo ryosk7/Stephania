@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "puma/client"
 
 # Single Puma process, bounded threads (docs/MASTER-ARCHITECTURE.md §16).
@@ -24,6 +25,32 @@ if (tls_port = ENV["STEPHANIA_CONTROL_TLS_PORT"]) && !tls_port.empty?
 
   ssl_bind ENV.fetch("STEPHANIA_CONTROL_TLS_BIND", "0.0.0.0"), Integer(tls_port),
     cert: cert, key: key, verify_mode: "none", no_tlsv1: true, no_tlsv1_1: true
+
+  # Browsers on a PC trust the PC CA, which certifies only <host>.local:
+  # its chain is served when the ClientHello names the device (lib/tls_sni.rb).
+  # Connections by address keep the pinned chain above. Without the PC
+  # files (stephania-pki has not run since an update) only PCs are affected,
+  # so this warns instead of failing.
+  pc_cert = File.join(pki, "pc-server.pem")
+  pc_key = File.join(pki, "pc-server-key.pem")
+  host = begin
+    JSON.parse(File.read(File.join(pki, "endpoint.json")))["host"]
+  rescue SystemCallError, JSON::ParserError
+    nil
+  end
+  if File.file?(pc_cert) && File.file?(pc_key) && host.is_a?(String)
+    require "puma/minissl"
+    require_relative "../lib/tls_sni"
+    pc = Puma::MiniSSL::Context.new
+    pc.key = pc_key
+    pc.cert = pc_cert
+    pc.verify_mode = Puma::MiniSSL::VERIFY_NONE
+    pc.no_tlsv1 = true
+    pc.no_tlsv1_1 = true
+    TlsSni.install(names: [host], context: pc)
+  else
+    warn "stephania-control: #{pc_cert} / #{pc_key} or endpoint.json missing; PCs get the pinned chain (run stephania-pki ensure)"
+  end
 end
 environment ENV.fetch("RACK_ENV", "production")
 # Puma buffers a request body (to a Tempfile in Dir.tmpdir past 112 KB)

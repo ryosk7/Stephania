@@ -1,14 +1,15 @@
 //! Device PKI for trusted LAN TLS (docs/MASTER-ARCHITECTURE.md §26).
 //!
-//! Each device creates its own CA on first use. The phone learns the CA's
-//! SHA-256 over authenticated BLE (`management.endpoint`) and pins it; no
-//! public CA is involved and no browser warning is clicked through.
+//! Each device creates two CAs of its own on first use; no public CA is
+//! involved and no browser warning is clicked through.
 //!
-//! The CA is limited so that a PC that installs it as a root trusts as
-//! little as possible, even if the CA key were stolen from the SD card:
-//! - extended key usage `serverAuth` only (no code signing, S/MIME or
-//!   client authentication on platforms that enforce EKU chaining);
-//! - path length 0 (no subordinate CAs), key usage `keyCertSign`/`cRLSign`;
+//! **Device CA** (pinned): the phone learns its SHA-256 over authenticated
+//! BLE (`management.enroll`) and pins it, and `stephctl` pins it after
+//! comparing fingerprints. Both connect by address as well as by name (mDNS
+//! does not resolve reliably on phones), so its certificate covers the
+//! device's private addresses. Nothing installs it as a trusted root.
+//! - extended key usage `serverAuth` only, path length 0, key usage
+//!   `keyCertSign`/`cRLSign`;
 //! - name constraints: DNS `<host>.local`, the private and IPv4 link-local
 //!   ranges in [`permitted_ranges`] (the device's DHCP address is not
 //!   known in advance and the pin must survive address changes), and a
@@ -16,21 +17,35 @@
 //!   rcgen cannot encode URI constraints and rustls rejects any directory
 //!   name constraint, so those forms rely on the EKU instead.
 //!
-//! The remaining exposure is that a stolen CA key can certify other hosts'
-//! private addresses for PCs that installed the CA (docs/AUTH.md).
+//! **PC CA**: the root a PC installs to open the Studio in a browser
+//! (`/ca.pem`, docs/AUTH.md). It has the same profile but its only
+//! permitted name is DNS `<host>.local`, and every IPv4 and IPv6 address is
+//! an excluded subtree, so even with its key stolen from the SD card it
+//! cannot certify a router, a NAS or `localhost` for that PC. The control
+//! plane serves its leaf when the TLS ClientHello names `<host>.local`
+//! (SNI); connections by address carry no SNI and get the device CA chain.
 //!
 //! Files in `dir`:
-//! - `ca-key.pem` (0600) and `ca.pem`: the CA, created once. It is replaced
-//!   only when nothing pins it yet (no `endpoint.json`) or when the host
-//!   name changed; any other inconsistency is an error, never a silent new
-//!   pin;
+//! - `ca-key.pem` (0600) and `ca.pem`: the device CA, created once. It is
+//!   replaced only when nothing pins it yet (no `endpoint.json`) or when the
+//!   host name changed; any other inconsistency is an error, never a silent
+//!   new pin;
 //! - `server-key.pem` (0640) and `server.pem`: the TLS server certificate,
 //!   reissued when the host name or addresses change, when it no longer
 //!   verifies against `ca.pem`, or within 30 days of expiry (397-day
 //!   validity, accepted by Apple platforms);
-//! - `endpoint.json`: `{host, port, ips, urls, ca_sha256, not_after_unix}`,
-//!   read by the provisioning service and the control plane;
+//! - `pc-ca-key.pem` (0600) and `pc-ca.pem`: the PC CA. Nothing pins it
+//!   over BLE in a way that cannot recover (phones fall back to the
+//!   addresses), so a missing or damaged one is replaced, loudly;
+//! - `pc-server-key.pem` (0640) and `pc-server.pem`: its leaf, for
+//!   `<host>.local` only, reissued like `server.pem`;
+//! - `endpoint.json`: `{host, port, ips, urls, ca_sha256, pc_ca_sha256,
+//!   not_after_unix}`, read by the provisioning service and the control
+//!   plane;
 //! - `addresses.json`: when each address was last seen ([`stable_addresses`]).
+//!
+//! A factory reset empties `dir` (crate::factory_reset), so both CAs are
+//! created again on the next start.
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree,
     IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, SanType, SerialNumber,
@@ -115,6 +130,8 @@ pub struct Endpoint {
     pub port: u16,
     pub ips: Vec<IpAddr>,
     pub ca_sha256: String,
+    /// The PC CA (absent in files written before it existed).
+    pub pc_ca_sha256: Option<String>,
     pub not_after_unix: u64,
 }
 
@@ -134,11 +151,13 @@ impl Endpoint {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "host": self.fqdn(), "port": self.port,
             "ips": self.ips.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
             "urls": self.urls(), "ca_sha256": self.ca_sha256, "not_after_unix": self.not_after_unix,
-        })
+        });
+        if let Some(pc) = &self.pc_ca_sha256 { v["pc_ca_sha256"] = json!(pc); }
+        v
     }
 
     pub fn from_json(v: &Value) -> Option<Self> {
@@ -148,10 +167,15 @@ impl Endpoint {
         let ips = v.get("ips")?.as_array()?.iter().map(|i| i.as_str()?.parse().ok()).collect::<Option<Vec<IpAddr>>>()?;
         let ca_sha256 = v.get("ca_sha256")?.as_str()?.to_owned();
         let not_after_unix = v.get("not_after_unix")?.as_u64()?;
-        if !valid_host(&host) || ca_sha256.len() != 64 || !ca_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let sha = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let pc_ca_sha256 = match v.get("pc_ca_sha256") {
+            None => None,
+            Some(p) => Some(p.as_str().filter(|p| sha(p))?.to_owned()),
+        };
+        if !valid_host(&host) || !sha(&ca_sha256) {
             return None;
         }
-        Some(Self { host, port, ips, ca_sha256, not_after_unix })
+        Some(Self { host, port, ips, ca_sha256, pc_ca_sha256, not_after_unix })
     }
 
     /// Reads `endpoint.json`; anything missing or malformed is `None`
@@ -189,6 +213,26 @@ fn ca_params(host: &str, o: &Options) -> Result<CertificateParams, String> {
     permitted.push(GeneralSubtree::Rfc822Name("invalid".into()));
     p.name_constraints = Some(NameConstraints { permitted_subtrees: permitted, excluded_subtrees: vec![] });
     Ok(p)
+}
+
+/// The PC CA: `<host>.local` only. With no IP subtree a name constraint
+/// would leave addresses unconstrained, so every address is excluded.
+fn pc_ca_params(host: &str) -> CertificateParams {
+    let mut p = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, format!("Stephania PC CA {host}"));
+    p.distinguished_name = dn;
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    p.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::DnsName(format!("{host}.local")), GeneralSubtree::Rfc822Name("invalid".into())],
+        excluded_subtrees: vec![
+            GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+            GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)),
+        ],
+    });
+    p
 }
 
 fn random_serial() -> Result<SerialNumber, String> {
@@ -296,17 +340,40 @@ fn read_opt(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn create_ca(dir: &Path, host: &str, o: &Options, now: SystemTime) -> Result<(KeyPair, String), String> {
+fn create_root(dir: &Path, files: (&str, &str), mut p: CertificateParams, label: &str, now: SystemTime) -> Result<(KeyPair, String), String> {
     let key = KeyPair::generate().map_err(|e| e.to_string())?;
-    let mut p = ca_params(host, o)?;
     p.not_before = dt(now - Duration::from_secs(3600))?;
     p.not_after = dt(now + CA_VALIDITY)?;
     p.serial_number = Some(random_serial()?);
     let cert = p.self_signed(&key).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join("ca-key.pem"), key.serialize_pem().as_bytes(), 0o600)?;
-    write_atomic(&dir.join("ca.pem"), cert.pem().as_bytes(), 0o644)?;
-    eprintln!("stephania-pki: created a new device CA for {host}.local (SHA-256 {})", sha256_hex(cert.der()));
+    write_atomic(&dir.join(files.0), key.serialize_pem().as_bytes(), 0o600)?;
+    write_atomic(&dir.join(files.1), cert.pem().as_bytes(), 0o644)?;
+    eprintln!("stephania-pki: created a new {label} (SHA-256 {})", sha256_hex(cert.der()));
     Ok((key, cert.pem()))
+}
+
+fn create_ca(dir: &Path, host: &str, o: &Options, now: SystemTime) -> Result<(KeyPair, String), String> {
+    create_root(dir, ("ca-key.pem", "ca.pem"), ca_params(host, o)?, &format!("device CA for {host}.local"), now)
+}
+
+/// The PC CA, replaced (loudly) when it is missing, damaged or made for
+/// another host name: nothing depends on it in a way that cannot recover.
+fn load_or_create_pc_ca(dir: &Path, host: &str, now: SystemTime) -> Result<(KeyPair, String), String> {
+    let (key_text, cert_text) = (read_opt(&dir.join("pc-ca-key.pem"))?, read_opt(&dir.join("pc-ca.pem"))?);
+    if let (Some(k), Some(c)) = (&key_text, &cert_text) {
+        if let Ok(key) = KeyPair::from_pem(k) {
+            let probe = pc_ca_params(host).self_signed(&key).map_err(|e| e.to_string())?;
+            let want = anchor_of(probe.der())?;
+            if pem_der(c).and_then(|d| anchor_of(&d).ok()).is_some_and(|got| got == want) {
+                return Ok((key, c.clone()));
+            }
+        }
+    }
+    if key_text.is_some() || cert_text.is_some() {
+        eprintln!("stephania-pki: the PC CA is incomplete, damaged or made for another host name; replacing it. \
+            PCs that installed the old one must install the new one.");
+    }
+    create_root(dir, ("pc-ca-key.pem", "pc-ca.pem"), pc_ca_params(host), &format!("PC CA for {host}.local"), now)
 }
 
 enum Existing {
@@ -388,14 +455,61 @@ fn load_or_create_ca(dir: &Path, host: &str, o: &Options, now: SystemTime) -> Re
 }
 
 /// Whether `server.pem` is the CA-issued chain for these names right now.
-fn chain_valid(dir: &Path, ca_der: &[u8], names: &[ServerName<'static>], now: SystemTime) -> bool {
-    let Ok(text) = std::fs::read_to_string(dir.join("server.pem")) else { return false };
+fn chain_valid(dir: &Path, file: &str, ca_der: &[u8], names: &[ServerName<'static>], now: SystemTime) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(file)) else { return false };
     let Some(chain) = pem_blocks(&text).iter().map(|b| pem_der(b).map(CertificateDer::from)).collect::<Option<Vec<_>>>() else { return false };
     chain.len() == 2 && chain[1].as_ref() == ca_der && verify_chain(ca_der, &chain, names, now).is_ok()
 }
 
-/// Creates the CA if needed and (re)issues the server certificate when the
-/// name, addresses or remaining validity require it. Idempotent.
+/// Issues a leaf for `sans` below `issuer`, verifies it for `names` and
+/// writes `files` (key 0640, chain leaf then CA). Returns its expiry.
+fn issue_leaf(dir: &Path, files: (&str, &str), issuer: &Issuer<'_, KeyPair>, ca: (&[u8], &str), sans: Vec<SanType>, names: &[ServerName<'static>], now: SystemTime) -> Result<SystemTime, String> {
+    let key = KeyPair::generate().map_err(|e| e.to_string())?;
+    let mut p = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    if let Some(SanType::DnsName(name)) = sans.first() { dn.push(DnType::CommonName, name.as_str().to_owned()); }
+    p.distinguished_name = dn;
+    p.subject_alt_names = sans;
+    p.is_ca = IsCa::ExplicitNoCa;
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    p.use_authority_key_identifier_extension = true;
+    p.not_before = dt(now - Duration::from_secs(3600))?;
+    let not_after = now + SERVER_VALIDITY;
+    p.not_after = dt(not_after)?;
+    p.serial_number = Some(random_serial()?);
+    let cert = p.signed_by(&key, issuer).map_err(|e| e.to_string())?;
+    // Never publish a chain clients would reject (e.g. an expired CA).
+    let (ca_der, ca_pem) = ca;
+    let chain = [CertificateDer::from(cert.der().to_vec()), CertificateDer::from(ca_der.to_vec())];
+    verify_chain(ca_der, &chain, names, now).map_err(|e| format!("the new certificate does not verify against its CA: {e}"))?;
+    write_atomic(&dir.join(files.0), key.serialize_pem().as_bytes(), 0o640)?;
+    // Chain: leaf then CA, so clients that only pin the CA can build it.
+    write_atomic(&dir.join(files.1), format!("{}{}", cert.pem(), ca_pem).as_bytes(), 0o644)?;
+    Ok(not_after)
+}
+
+/// The PC CA and its `<host>.local` leaf. Returns whether the leaf was
+/// (re)issued and the PC CA's SHA-256.
+fn ensure_pc(dir: &Path, host: &str, now: SystemTime) -> Result<(bool, String), String> {
+    let (key, pem) = load_or_create_pc_ca(dir, host, now)?;
+    let der = pem_der(&pem).ok_or("pc-ca.pem is not PEM")?;
+    let names = server_names(host, &[])?;
+    // Still valid at the start of the renewal window, so it is renewed
+    // as early as server.pem.
+    let fresh = dir.join("pc-server-key.pem").is_file() && chain_valid(dir, "pc-server.pem", &der, &names, now)
+        && chain_valid(dir, "pc-server.pem", &der, &names, now + RENEW_BEFORE);
+    if !fresh {
+        let issuer = Issuer::new(pc_ca_params(host), key);
+        let fqdn = format!("{host}.local");
+        let sans = vec![SanType::DnsName(fqdn.try_into().map_err(|e| format!("{e:?}"))?)];
+        issue_leaf(dir, ("pc-server-key.pem", "pc-server.pem"), &issuer, (&der, &pem), sans, &names, now)?;
+    }
+    Ok((!fresh, sha256_hex(&der)))
+}
+
+/// Creates the CAs if needed and (re)issues the server certificates when
+/// the name, addresses or remaining validity require it. Idempotent.
 pub fn ensure(dir: &Path, host: &str, ips: &[IpAddr], port: u16, now: SystemTime) -> Result<(Ensure, Endpoint), String> {
     ensure_with(dir, host, ips, port, now, &Options::default())
 }
@@ -414,6 +528,7 @@ pub fn ensure_with(dir: &Path, host: &str, ips: &[IpAddr], port: u16, now: Syste
     let ca_der = pem_der(&ca_pem).ok_or("ca.pem is not PEM")?;
     let ca_sha256 = sha256_hex(&ca_der);
     let names = server_names(host, &ips)?;
+    let (pc_issued, pc_ca_sha256) = ensure_pc(dir, host, now)?;
 
     let current = Endpoint::load(dir);
     if let Some(pinned) = current.as_ref().map(|e| &e.ca_sha256).filter(|p| **p != ca_sha256) {
@@ -423,38 +538,26 @@ pub fn ensure_with(dir: &Path, host: &str, ips: &[IpAddr], port: u16, now: Syste
     let fresh = current.as_ref().is_some_and(|e| {
         e.host == host && e.port == port && e.ips == ips && e.ca_sha256 == ca_sha256
             && e.not_after_unix > now_unix + RENEW_BEFORE.as_secs()
-    }) && dir.join("server-key.pem").is_file() && chain_valid(dir, &ca_der, &names, now);
+    }) && dir.join("server-key.pem").is_file() && chain_valid(dir, "server.pem", &ca_der, &names, now);
     if fresh {
-        return Ok((Ensure::Unchanged, current.expect("checked")));
+        let mut e = current.expect("checked");
+        if !pc_issued && e.pc_ca_sha256.as_deref() == Some(pc_ca_sha256.as_str()) {
+            return Ok((Ensure::Unchanged, e));
+        }
+        // Only the PC side changed: keep the pinned leaf.
+        e.pc_ca_sha256 = Some(pc_ca_sha256);
+        write_atomic(&dir.join("endpoint.json"), e.to_json().to_string().as_bytes(), 0o644)?;
+        return Ok((Ensure::Issued, e));
     }
 
     let issuer = Issuer::new(ca_params(host, o)?, ca_key);
-    let key = KeyPair::generate().map_err(|e| e.to_string())?;
     let fqdn = format!("{host}.local");
-    let mut p = CertificateParams::default();
-    let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, fqdn.clone());
-    p.distinguished_name = dn;
-    p.subject_alt_names = std::iter::once(SanType::DnsName(fqdn.try_into().map_err(|e| format!("{e:?}"))?))
+    let sans = std::iter::once(SanType::DnsName(fqdn.try_into().map_err(|e| format!("{e:?}"))?))
         .chain(ips.iter().map(|ip| SanType::IpAddress(*ip)))
         .collect();
-    p.is_ca = IsCa::ExplicitNoCa;
-    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    p.use_authority_key_identifier_extension = true;
-    p.not_before = dt(now - Duration::from_secs(3600))?;
-    let not_after = now + SERVER_VALIDITY;
-    p.not_after = dt(not_after)?;
-    p.serial_number = Some(random_serial()?);
-    let cert = p.signed_by(&key, &issuer).map_err(|e| e.to_string())?;
-    // Never publish a chain clients would reject (e.g. an expired CA).
-    let chain = [CertificateDer::from(cert.der().to_vec()), CertificateDer::from(ca_der.clone())];
-    verify_chain(&ca_der, &chain, &names, now).map_err(|e| format!("the new certificate does not verify against ca.pem: {e}"))?;
-    write_atomic(&dir.join("server-key.pem"), key.serialize_pem().as_bytes(), 0o640)?;
-    // Chain: leaf then CA, so clients that only pin the CA can build it.
-    write_atomic(&dir.join("server.pem"), format!("{}{}", cert.pem(), ca_pem).as_bytes(), 0o644)?;
+    let not_after = issue_leaf(dir, ("server-key.pem", "server.pem"), &issuer, (&ca_der, &ca_pem), sans, &names, now)?;
     let endpoint = Endpoint {
-        host: host.to_owned(), port, ips, ca_sha256,
+        host: host.to_owned(), port, ips, ca_sha256, pc_ca_sha256: Some(pc_ca_sha256),
         not_after_unix: not_after.duration_since(UNIX_EPOCH).map_err(|_| "clock")?.as_secs(),
     };
     write_atomic(&dir.join("endpoint.json"), endpoint.to_json().to_string().as_bytes(), 0o644)?;
@@ -794,6 +897,108 @@ mod tests {
         let plain = tmp();
         assert_eq!(ensure(&plain, "stephania", &[lo], 9443, now).unwrap().1.ips, Vec::<IpAddr>::new());
         for d in [dir, plain] { std::fs::remove_dir_all(d).unwrap(); }
+    }
+
+    fn forge_pc(dir: &Path, host: &str, names: Vec<String>) -> String {
+        let key = KeyPair::from_pem(&std::fs::read_to_string(dir.join("pc-ca-key.pem")).unwrap()).unwrap();
+        let issuer = Issuer::new(pc_ca_params(host), key);
+        let mut p = CertificateParams::new(names).unwrap();
+        p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        p.use_authority_key_identifier_extension = true;
+        p.signed_by(&KeyPair::generate().unwrap(), &issuer).unwrap().pem()
+    }
+
+    #[test]
+    fn pc_ca_certifies_only_the_device_name() {
+        let dir = tmp();
+        let now = SystemTime::now();
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let (_, e) = ensure(&dir, "stephania", &[ip], 9443, now).unwrap();
+        let pc_der = pem_der(&std::fs::read_to_string(dir.join("pc-ca.pem")).unwrap()).unwrap();
+        assert_eq!(e.pc_ca_sha256.as_deref(), Some(sha256_hex(&pc_der).as_str()));
+        assert_ne!(e.pc_ca_sha256.as_deref(), Some(e.ca_sha256.as_str()), "the PC CA is not the pinned CA");
+        assert_eq!(Endpoint::load(&dir), Some(e.clone()));
+        let text = std::fs::read_to_string(dir.join("pc-server.pem")).unwrap();
+        let chain: Vec<CertificateDer<'static>> = pem_blocks(&text).iter().map(|b| CertificateDer::from(pem_der(b).unwrap())).collect();
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[1].as_ref(), pc_der.as_slice());
+        verify_chain(&pc_der, &chain, &server_names("stephania", &[]).unwrap(), now).unwrap();
+        assert!(verify_chain(&pc_der, &chain, &[ServerName::IpAddress(ip.into())], now).is_err(), "the PC leaf has no address");
+        // The pinned chain does not chain to the PC CA, nor the PC chain to the pinned CA.
+        let ca_der = pem_der(&std::fs::read_to_string(dir.join("ca.pem")).unwrap()).unwrap();
+        assert!(verify_chain(&ca_der, &chain, &server_names("stephania", &[]).unwrap(), now).is_err());
+        // Forged with the PC CA key: any address, or another name, is refused by rustls.
+        for name in ["192.168.1.20", "127.0.0.1", "fd00::1", "router.local"] {
+            let leaf = CertificateDer::from(pem_der(&forge_pc(&dir, "stephania", vec![name.to_owned()])).unwrap());
+            let sn = ServerName::try_from(name.to_owned()).unwrap();
+            let err = verify_chain(&pc_der, &[leaf, CertificateDer::from(pc_der.clone())], &[sn], now).unwrap_err();
+            assert!(err.contains("NameConstraint"), "{name}: {err}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("pc-ca-key.pem")).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(dir.join("pc-server-key.pem")).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        assert_eq!(ensure(&dir, "stephania", &[ip], 9443, now).unwrap().0, Ensure::Unchanged);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pc_ca_constraints_hold_in_openssl() {
+        let dir = tmp();
+        ensure(&dir, "stephania", &["192.168.1.20".parse().unwrap()], 9443, SystemTime::now()).unwrap();
+        let ca = dir.join("pc-ca.pem");
+        let ca = ca.to_str().unwrap();
+        let Some((_, text)) = openssl(&["x509", "-in", ca, "-noout", "-text"]) else {
+            eprintln!("openssl not installed; skipping");
+            return;
+        };
+        assert!(text.contains("CA:TRUE, pathlen:0") && text.contains("TLS Web Server Authentication"), "{text}");
+        assert!(text.contains("DNS:stephania.local") && text.contains("Excluded") && !text.contains("IP:192.168"), "{text}");
+        let leaf = dir.join("leaf.pem");
+        let leaf_s = leaf.to_str().unwrap();
+        let server = std::fs::read_to_string(dir.join("pc-server.pem")).unwrap();
+        std::fs::write(&leaf, &pem_blocks(&server)[0]).unwrap();
+        let run = |extra: &[&str]| openssl(&[&["verify", "-CAfile", ca, "-purpose", "sslserver"][..], extra, &[leaf_s]].concat()).unwrap();
+        assert!(run(&["-verify_hostname", "stephania.local"]).0);
+        for (name, flag) in [("192.168.1.1", "-verify_ip"), ("127.0.0.1", "-verify_ip"), ("fd00::1", "-verify_ip"), ("nas.local", "-verify_hostname")] {
+            std::fs::write(&leaf, forge_pc(&dir, "stephania", vec![name.to_owned()])).unwrap();
+            let (pass, out) = run(&[flag, name]);
+            assert!(!pass && out.contains("subtree violation"), "{name}: {out}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn upgrade_adds_a_pc_ca_and_keeps_the_pin() {
+        let dir = tmp();
+        let now = SystemTime::now();
+        let ip: IpAddr = "10.0.0.5".parse().unwrap();
+        let (_, e) = ensure(&dir, "stephania", &[ip], 9443, now).unwrap();
+        // A device set up before the PC CA existed.
+        for f in ["pc-ca-key.pem", "pc-ca.pem", "pc-server-key.pem", "pc-server.pem"] { std::fs::remove_file(dir.join(f)).unwrap(); }
+        let old = Endpoint { pc_ca_sha256: None, ..e.clone() };
+        std::fs::write(dir.join("endpoint.json"), old.to_json().to_string()).unwrap();
+        assert_eq!(Endpoint::load(&dir), Some(old));
+        let server = std::fs::read(dir.join("server.pem")).unwrap();
+        let (r, up) = ensure(&dir, "stephania", &[ip], 9443, now).unwrap();
+        assert_eq!(r, Ensure::Issued, "the control plane must reload to serve the PC chain");
+        assert_eq!(up.ca_sha256, e.ca_sha256, "enrolled phones keep their pin");
+        assert!(up.pc_ca_sha256.is_some());
+        assert_eq!(std::fs::read(dir.join("server.pem")).unwrap(), server, "the pinned leaf is kept");
+        // A damaged PC CA is replaced; the pin still does not change.
+        std::fs::write(dir.join("pc-ca.pem"), "garbage").unwrap();
+        let (r, again) = ensure(&dir, "stephania", &[ip], 9443, now).unwrap();
+        assert_eq!(r, Ensure::Issued);
+        assert_eq!(again.ca_sha256, e.ca_sha256);
+        assert_ne!(again.pc_ca_sha256, up.pc_ca_sha256);
+        // A host rename replaces both.
+        let (_, renamed) = ensure(&dir, "stephania-ab12", &[ip], 9443, now).unwrap();
+        assert_ne!(renamed.pc_ca_sha256, again.pc_ca_sha256);
+        let text = openssl(&["x509", "-in", dir.join("pc-ca.pem").to_str().unwrap(), "-noout", "-text"]).map(|t| t.1).unwrap_or_default();
+        assert!(text.is_empty() || text.contains("DNS:stephania-ab12.local"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -1891,6 +1891,12 @@
    "text": "371567d5d8999eef"
   },
   {
+   "name": "expo-sharing",
+   "version": "58.0.24",
+   "license": "MIT",
+   "text": "371567d5d8999eef"
+  },
+  {
    "name": "expo-splash-screen",
    "version": "58.0.15",
    "license": "MIT",

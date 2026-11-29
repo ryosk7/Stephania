@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
-import {clockFromHeaders, DeviceClient, DeviceError, formatFingerprint, type NativePinned} from './client';
+import {sha256Hex} from '@stephania/provisioning-client';
+import {clockFromHeaders, DeviceClient, DeviceError, formatFingerprint, isNameUrl, pemToDer, type NativePinned} from './client';
 
 const PIN = 'ab'.repeat(32);
 const enrollment = {token: 't3b_' + '0'.repeat(64), tokenId: 'x', urls: ['https://stephania.local:9443/', 'https://192.168.1.20:9443/'], caSha256: PIN};
@@ -59,6 +60,37 @@ describe('DeviceClient', () => {
     await expect(new DeviceClient(enrollment, native).status()).rejects.toMatchObject({code: 'unreachable'});
     expect(() => new DeviceClient({...enrollment, urls: ['http://stephania.local/']}, native)).toThrow(DeviceError);
     expect(() => new DeviceClient({...enrollment, caSha256: 'nope'}, native)).toThrow(DeviceError);
+  });
+
+  it('pins the PC CA for the device name and the device CA for addresses', async () => {
+    const PC = 'cd'.repeat(32);
+    const {native, calls} = fake({
+      'stephania.local:9443': () => new Error('TLS'),
+      '192.168.1.20:9443': () => ({status: 200, body: '{}'}),
+    });
+    await new DeviceClient({...enrollment, pcCaSha256: PC}, native).status();
+    expect(calls.map(c => c.pin)).toEqual([PC, PIN]);
+    // An enrollment from before the PC CA pins the device CA everywhere.
+    expect(new DeviceClient(enrollment, native).pinFor('https://stephania.local:9443/')).toBe(PIN);
+    expect(isNameUrl('https://stephania-ab12.local:9443/')).toBe(true);
+    expect(isNameUrl('https://192.168.1.20:9443/')).toBe(false);
+    expect(isNameUrl('https://[fd00::5]:9443/')).toBe(false);
+    expect(() => new DeviceClient({...enrollment, pcCaSha256: 'x'}, native)).toThrow(DeviceError);
+  });
+
+  it('fetches the PC certificate over the pinned connection and checks it', async () => {
+    const der = Uint8Array.from({length: 300}, (_, i) => (i * 31) & 0xff);
+    const pem = `-----BEGIN CERTIFICATE-----\n${Buffer.from(der).toString('base64').replace(/.{64}/g, '$&\n')}\n-----END CERTIFICATE-----\n`;
+    expect(pemToDer(pem)).toEqual(der);
+    expect(pemToDer('nothing')).toBeNull();
+    const {native, calls} = fake({'stephania.local:9443': () => ({status: 200, body: pem})});
+    const got = await new DeviceClient({...enrollment, pcCaSha256: sha256Hex(der)}, native).pcCertificate();
+    expect(got).toEqual({der, sha256: sha256Hex(der)});
+    expect(calls[0]!.url).toBe('https://stephania.local:9443/ca.pem');
+    await expect(new DeviceClient({...enrollment, pcCaSha256: 'ef'.repeat(32)}, native).pcCertificate()).rejects.toMatchObject({code: 'bad_certificate'});
+    // Older enrollment: trusted because the connection was pinned; never the pinned CA itself.
+    expect((await new DeviceClient(enrollment, native).pcCertificate()).sha256).toBe(sha256Hex(der));
+    await expect(new DeviceClient({...enrollment, caSha256: sha256Hex(der)}, native).pcCertificate()).rejects.toMatchObject({code: 'bad_certificate'});
   });
 
   it('formats fingerprints for comparison', () => {

@@ -6,7 +6,7 @@ only, so it is a third implementation next to Rust and TypeScript.
 
 Phases:
   claim   bad key refused, challenges never replayed, first claim wins
-          (X25519), lost-response replay,
+          (X25519) with its LED blink code, lost-response replay,
           scan, join fail/ok, unauthenticated rejection (fresh device)
   resume  after bluetoothd restart: the device is found again and still owned
 
@@ -141,14 +141,22 @@ async def phase_claim(rpc):
     phone_key = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     key = mac(private.exchange(X25519PublicKey.from_public_bytes(device_key)), b"stephania-owner-key-v2", nonce, b"ble-ci", device_key, phone_key)
     claim = {"op": "pairing.claim", "owner_id": "ble-ci", "phone_key": phone_key.hex()}
-    claimed = {"state": "CLAIMED", "confirm": mac(key, b"stephania-claim-confirm-v1", nonce).hex()}
     r = await rpc.send(claim, mid=200)
+    salt = bytes.fromhex(r.get("led_salt", ""))
+    claimed = {"state": "CLAIMED", "confirm": mac(key, b"stephania-claim-confirm-v1", nonce).hex(), "led_salt": salt.hex()}
     check(r == claimed, f"claimed; same owner key on both sides {r}")
+    check(mac(salt, b"stephania-led-commit-v1").hex() == c["led_commit"], "LED salt matches the challenge's commitment")
+    blinks = 2 + int.from_bytes(mac(key, b"stephania-led-confirm-v1", nonce, salt)[:4], "big") % 5
+    print(f"device blinks its LED {blinks} times", flush=True)
     # Simulated lost indication: resend the identical request with the same id.
     r = await rpc.send(claim, mid=200)
     check(r == claimed, f"identical retry replayed, not rejected {r}")
     r = await rpc.send(claim)
     check(r == {"error": "not_claimable"}, f"new claim refused {r}")
+
+    n = await rpc.nonce("operation.challenge")
+    r = await rpc.send({"op": "device.identify", "proof": mac(key, b"stephania-operation-v1", n, b"device.identify", b"").hex()})
+    check(r == {"led": True, "led_salt": salt.hex()}, f"owner has the blink code shown again {r}")
 
     n = await rpc.nonce("operation.challenge")
     r = await rpc.send({"op": "wifi.scan", "proof": mac(key, b"stephania-operation-v1", n, b"wifi.scan", b"").hex()})

@@ -6,6 +6,7 @@
 | `stephania-control.service` | `/etc/systemd/system/stephania-control.service` — management plane, code in `/opt/stephania/control` |
 | `stephania-provision.service` | `/etc/systemd/system/stephania-provision.service` — provisioning core on `/run/stephania-provision/provisioning.sock` |
 | `stephania-provision.polkit.rules` | `/etc/polkit-1/rules.d/50-stephania-provision.rules` |
+| `stephania-led.rules` | `/etc/udev/rules.d/60-stephania-led.rules` — group `stephania-provision` may write the activity LED's `trigger` and `brightness` (claim blink code, contracts/ble-protocol.md) |
 | `stephania-ble.service` | `/etc/systemd/system/stephania-ble.service` — BlueZ GATT adapter; `BindsTo=bluetooth.service`, `Restart=always` |
 | `stephania-ble.dbus.conf` | `/etc/dbus-1/system.d/stephania-ble.conf` — method calls to `org.bluez` only |
 | `stephania-maint-rauc.dbus.conf` | `/etc/dbus-1/system.d/stephania-maint-rauc.conf` — RAUC: status for everyone, `InstallBundle` for stephania-maint, everything else root only |

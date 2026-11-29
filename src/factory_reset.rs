@@ -15,7 +15,7 @@
 //! (Studio accounts and sessions, camera credentials, LAN token
 //! revocations, scenes), the revocation journal, the bootstrap token, the
 //! maintenance state (SSH user and host CAs, host key, maintenance code
-//! secret, KRL, window state), the device PKI (TLS CA and certificate),
+//! secret, KRL, window state), the device PKI (both CAs and certificates),
 //! uploaded assets, the pre-update data snapshot (so a later rollback cannot
 //! bring the old database back) and the Wi-Fi profiles Stephania created.
 //! Directories are emptied, not removed, so their owners and modes (from
@@ -162,7 +162,7 @@ mod tests {
         let state = [
             "credentials/ownership.json", "tokens/tokens.json", "control/control.db", "control/control.db-wal",
             "control/revocations.jsonl", "maint/state.json", "maint/ssh_host_ed25519_key", "maint/user_ca.pub",
-            "pki/ca-key.pem", "pki/ca.pem", "pki/endpoint.json", "assets/0123456789abcdef.png", "inbox/upload/x",
+            "pki/ca-key.pem", "pki/ca.pem", "pki/pc-ca-key.pem", "pki/pc-ca.pem", "pki/endpoint.json", "assets/0123456789abcdef.png", "inbox/upload/x",
             "maint-home/.bash_history",
         ];
         for f in state { put(&v.join(f), "old owner"); }

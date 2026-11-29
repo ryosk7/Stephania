@@ -3,7 +3,7 @@ forward it), then a real TLS call to the control plane pinned to the CA the
 device delivered sealed.
 
 Usage: lan_enroll.py <provision.sock> <tls-port> <out-dir>
-Writes <out-dir>/token and <out-dir>/pinned-ca.sha256.
+Writes <out-dir>/token, <out-dir>/pinned-ca.sha256 and <out-dir>/pc-ca.sha256.
 """
 import hashlib
 import hmac
@@ -73,7 +73,9 @@ def claim(owner_id):
     shared = private.exchange(X25519PublicKey.from_public_bytes(device_key))
     key = mac(shared, b"stephania-owner-key-v2", nonce, owner_id, device_key, phone_key)
     r = rpc({"op": "pairing.claim", "owner_id": owner_id.decode(), "phone_key": phone_key.hex()})
-    check(r == {"state": "CLAIMED", "confirm": mac(key, b"stephania-claim-confirm-v1", nonce).hex()}, "claimed; both sides derived the same owner key")
+    check(r.get("state") == "CLAIMED" and r.get("confirm") == mac(key, b"stephania-claim-confirm-v1", nonce).hex(), "claimed; both sides derived the same owner key")
+    salt = bytes.fromhex(r["led_salt"])
+    check(mac(salt, b"stephania-led-commit-v1").hex() == c["led_commit"], "LED salt matches the commitment in the challenge")
     return key
 
 
@@ -86,26 +88,38 @@ r = rpc(req, mid=200)
 again = rpc(req, mid=200)
 check(again == r, "identical retry replays the same sealed enrollment")
 plain = json.loads(ChaCha20Poly1305(mac(key, b"stephania-seal-v1")).decrypt(n[:12], bytes.fromhex(r["sealed"]), b"management.enroll"))
-token, pin, urls = plain["token"], plain["ca_sha256"], plain["urls"]
+token, pin, urls, pc_pin = plain["token"], plain["ca_sha256"], plain["urls"], plain.get("pc_ca_sha256")
+check(isinstance(pc_pin, str) and len(pc_pin) == 64 and pc_pin != pin, "PC CA fingerprint delivered sealed, distinct from the pin")
 check(token.startswith("t3b_") and len(token) == 68, "token delivered sealed")
 check(urls[0] == f"https://stephania-ci.local:{port}/", f"urls {urls}")
 
-# Phone-side trust: accept the server only if its chain ends in the pinned CA.
-ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-raw = socket.create_connection(("127.0.0.1", port), timeout=10)
-tls = ctx.wrap_socket(raw, server_hostname="stephania-ci.local")
-chain = tls.get_unverified_chain() if hasattr(tls, "get_unverified_chain") else None
-tls.close()
-if chain is not None:
+# Phone-side trust: accept the server only if its chain ends in the pinned
+# CA (by address, no SNI) or in the PC CA (by name, SNI).
+def root_of(server_hostname):
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    raw = socket.create_connection(("127.0.0.1", port), timeout=10)
+    tls = ctx.wrap_socket(raw, server_hostname=server_hostname)
+    chain = tls.get_unverified_chain() if hasattr(tls, "get_unverified_chain") else None
+    tls.close()
+    if chain is None:
+        return None
     der = [c if isinstance(c, bytes) else c.public_bytes(ssl._ssl.ENCODING_DER) for c in chain]
-    check(len(der) >= 2 and hashlib.sha256(der[-1]).hexdigest() == pin, "server sends its chain ending in the CA pinned over BLE")
+    return hashlib.sha256(der[-1]).hexdigest() if len(der) >= 2 else ""
+
+
+by_address, by_name = root_of(None), root_of("stephania-ci.local")
+if by_address is not None:
+    check(by_address == pin, "by address the server sends its chain ending in the CA pinned over BLE")
+    check(by_name == pc_pin, "by name the server sends its chain ending in the PC CA delivered over BLE")
 else:
-    print("SKIP chain pin check (Python < 3.13); curl --cacert check below covers trust", flush=True)
+    print("SKIP chain pin check (Python < 3.13); the openssl and curl checks in lan-tls-e2e.sh cover trust", flush=True)
 
 with open(f"{out}/token", "w") as f:
     f.write(token)
 with open(f"{out}/pinned-ca.sha256", "w") as f:
     f.write(pin)
+with open(f"{out}/pc-ca.sha256", "w") as f:
+    f.write(pc_pin)
 print("LAN enrollment: all checks passed", flush=True)

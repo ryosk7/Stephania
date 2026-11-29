@@ -181,6 +181,8 @@ pub struct RpcService<N: NetworkBackend, S: OwnershipStore> {
     pub model: String,
     pub firmware: String,
     management: Option<Management>,
+    /// Shows the claim's blink code (crate::led).
+    indicator: Box<dyn crate::led::Indicator>,
 }
 
 /// LAN management enrollment: where the device PKI publishes its endpoint
@@ -260,7 +262,13 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
             model: "stephania-pi5".into(),
             firmware: env!("CARGO_PKG_VERSION").into(),
             management: None,
+            indicator: Box::new(crate::led::NoLed),
         }
+    }
+
+    pub fn with_indicator(mut self, indicator: Box<dyn crate::led::Indicator>) -> Self {
+        self.indicator = indicator;
+        self
     }
 
     pub fn with_management(mut self, management: Management) -> Self {
@@ -365,7 +373,7 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                     let c = self.ownership.begin_pairing(now)?;
                     // Not cached: a retry gets a fresh challenge, which
                     // supersedes this one.
-                    Ok((json!({"state": "PAIRING", "nonce": hex(&c.nonce), "device_key": hex(&c.device_key)}), false))
+                    Ok((json!({"state": "PAIRING", "nonce": hex(&c.nonce), "device_key": hex(&c.device_key), "led_commit": hex(&c.led_commit)}), false))
                 } else {
                     Ok((json!({"state": self.ownership.reported_state()}), false))
                 }
@@ -382,8 +390,12 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                     return Err(RpcError("storage_failed"));
                 }
                 self.mark_authenticated(peer);
+                // The salt is revealed only now that the claim is stored,
+                // so whoever claimed could not choose the blink code.
+                let led = self.ownership.led_code().ok_or(RpcError("internal_error"))?;
+                self.indicator.blink(led.blinks);
                 // Cached: the request carries the phone's fresh key.
-                Ok((json!({"state": "CLAIMED", "confirm": hex(&confirm)}), true))
+                Ok((json!({"state": "CLAIMED", "confirm": hex(&confirm), "led_salt": hex(&led.salt)}), true))
             }
             "operation.challenge" => {
                 exact(&req, &["op"])?;
@@ -405,6 +417,17 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                 let key = *self.ownership.owner_key().ok_or(RpcError("not_owner"))?;
                 let plain = open(&key, &nonce, "wifi.configure", &sealed).ok_or(RpcError("bad_seal"))?;
                 Ok((self.wifi_configure(&plain)?, true))
+            }
+            // Shows the claim's blink code again, for a person who missed
+            // or miscounted it; the salt lets a phone that lost the claim
+            // response compute the code (it checks the commitment).
+            "device.identify" => {
+                exact(&req, &["op", "proof"])?;
+                let proof = hex_field::<32>(&req, "proof")?;
+                self.authorize(peer, "device.identify", b"", &proof, now)?;
+                let led = self.ownership.led_code().ok_or(RpcError("no_blink_code"))?;
+                let shown = self.indicator.blink(led.blinks);
+                Ok((json!({"led": shown, "led_salt": hex(&led.salt)}), true))
             }
             "network.status" => {
                 exact(&req, &["op"])?;
@@ -432,6 +455,9 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                 let otp = self.management.as_ref().and_then(|m| m.otp.clone());
                 let issued = tokens.issue(now_unix).map_err(|_| RpcError("storage_failed"))?;
                 let mut plain = json!({"token": issued.token, "token_id": issued.id, "urls": endpoint.urls(), "ca_sha256": endpoint.ca_sha256});
+                // The root PCs install (crate::pki); the phone shows it and
+                // pins it for the device name, which is served that chain.
+                if let Some(pc) = &endpoint.pc_ca_sha256 { plain["pc_ca_sha256"] = json!(pc); }
                 // LAN access must not depend on maintenance: without
                 // stephania-maint the enrollment simply carries no code secret.
                 match otp.map(|o| o.rotate()) {
@@ -508,10 +534,11 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provisioning::{claim_confirmation, client_claim, fragment, operation_proof, seal, PairingChallenge, WifiSecurity, MAX_MESSAGE_BYTES, MIN_ATT_PAYLOAD};
+    use crate::provisioning::{claim_confirmation, client_claim, fragment, led_blinks, led_commitment, operation_proof, seal, PairingChallenge, WifiSecurity, MAX_MESSAGE_BYTES, MIN_ATT_PAYLOAD};
 
     fn challenge_of(c: &Value) -> PairingChallenge {
-        PairingChallenge { nonce: unhex::<32>(c["nonce"].as_str().unwrap()).unwrap(), device_key: unhex::<32>(c["device_key"].as_str().unwrap()).unwrap() }
+        PairingChallenge { nonce: unhex::<32>(c["nonce"].as_str().unwrap()).unwrap(), device_key: unhex::<32>(c["device_key"].as_str().unwrap()).unwrap(),
+            led_commit: unhex::<32>(c["led_commit"].as_str().unwrap()).unwrap() }
     }
 
     #[derive(Default)]
@@ -542,9 +569,9 @@ mod tests {
     }
 
     /// Virtual phone: requests in minimum-MTU fragments.
-    struct Phone { id: u8, peer: &'static str }
+    struct Phone { id: u8, peer: &'static str, blinks: u8 }
     impl Phone {
-        fn new(peer: &'static str) -> Self { Self { id: 0, peer } }
+        fn new(peer: &'static str) -> Self { Self { id: 0, peer, blinks: 0 } }
         fn send_with_id(&self, s: &mut Svc, id: u8, body: &Value, now: Instant) -> Value {
             let bytes = body.to_string().into_bytes();
             let mut out = None;
@@ -559,7 +586,10 @@ mod tests {
             let c = challenge_of(&self.send(s, json!({"op":"pairing.challenge"}), now));
             let (phone_key, owner_key) = client_claim(&c, "iphone-1").unwrap();
             let r = self.send(s, json!({"op":"pairing.claim","owner_id":"iphone-1","phone_key":hex(&phone_key)}), now);
-            assert_eq!(r, json!({"state":"CLAIMED","confirm":hex(&claim_confirmation(&owner_key, &c.nonce))}));
+            let salt = unhex::<32>(r["led_salt"].as_str().unwrap()).unwrap();
+            assert_eq!(r, json!({"state":"CLAIMED","confirm":hex(&claim_confirmation(&owner_key, &c.nonce)),"led_salt":hex(&salt)}));
+            assert_eq!(led_commitment(&salt), c.led_commit);
+            self.blinks = led_blinks(&owner_key, &c.nonce, &salt);
             owner_key
         }
         fn nonce(&mut self, s: &mut Svc, now: Instant) -> [u8; 32] {
@@ -652,8 +682,8 @@ mod tests {
         assert_ne!(c["nonce"], lost["nonce"]);
         let (phone_key, owner_key) = client_claim(&challenge_of(&c), "iphone-1").unwrap();
         let claim = json!({"op":"pairing.claim","owner_id":"iphone-1","phone_key":hex(&phone_key)});
-        let claimed = json!({"state":"CLAIMED","confirm":hex(&claim_confirmation(&owner_key, &challenge_of(&c).nonce))});
-        assert_eq!(p.send_with_id(&mut s, 2, &claim, now), claimed);
+        let claimed = p.send_with_id(&mut s, 2, &claim, now);
+        assert_eq!(claimed["confirm"], json!(hex(&claim_confirmation(&owner_key, &challenge_of(&c).nonce))));
         assert!(s.authenticated("phone"));
         // Lost indication + reconnect from a new address: same bytes, same id.
         let q = Phone::new("phone-new-rpa");
@@ -696,7 +726,7 @@ mod tests {
         assert!(seen.iter().all(|old| old["nonce"] != c["nonce"]));
         let (phone_key, key) = client_claim(&challenge_of(&c), "iphone-1").unwrap();
         let r = owner.send_with_id(&mut s, 3, &json!({"op":"pairing.claim","owner_id":"iphone-1","phone_key":hex(&phone_key)}), now);
-        assert_eq!(r, json!({"state":"CLAIMED","confirm":hex(&claim_confirmation(&key, &challenge_of(&c).nonce))}));
+        assert_eq!((&r["state"], &r["confirm"]), (&json!("CLAIMED"), &json!(hex(&claim_confirmation(&key, &challenge_of(&c).nonce)))));
 
         // A later session reusing message ids gets a fresh operation nonce,
         // never the consumed one of the earlier session.
@@ -812,6 +842,51 @@ mod tests {
         assert!(t.replay.is_empty());
     }
 
+    #[derive(Clone, Default)]
+    struct RecordingLed(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl crate::led::Indicator for RecordingLed {
+        fn blink(&self, count: u8) -> bool { self.0.lock().unwrap().push(count); true }
+    }
+
+    #[test]
+    fn claim_blinks_the_code_and_the_owner_can_show_it_again() {
+        let now = Instant::now();
+        let led = RecordingLed::default();
+        let mut s = svc(FakeNetwork::default()).with_indicator(Box::new(led.clone()));
+        let mut p = Phone::new("p");
+        // A claim that is not stored does not blink.
+        let mut failing = RpcService::new(OwnershipManager::new(Ownership::Unclaimed), FakeNetwork::default(), MemoryStore { fail: true, ..Default::default() })
+            .with_indicator(Box::new(led.clone()));
+        let c = challenge_of(&p.send(&mut failing, json!({"op":"pairing.challenge"}), now));
+        let (phone_key, _) = client_claim(&c, "p").unwrap();
+        p.send(&mut failing, json!({"op":"pairing.claim","owner_id":"p","phone_key":hex(&phone_key)}), now);
+        assert!(led.0.lock().unwrap().is_empty());
+
+        let key = p.claim(&mut s, now);
+        assert!((2..=6).contains(&p.blinks));
+        assert_eq!(*led.0.lock().unwrap(), vec![p.blinks], "the LED shows the code the phone computed");
+        // Only the owner can have it shown again; the answer carries the salt.
+        let mut stranger = Phone::new("q");
+        let n = stranger.nonce(&mut s, now);
+        let bad = operation_proof(&[9; 32], &n, "device.identify", b"");
+        assert_eq!(stranger.send(&mut s, json!({"op":"device.identify","proof":hex(&bad)}), now), json!({"error":"bad_proof"}));
+        let n = p.nonce(&mut s, now);
+        let req = json!({"op":"device.identify","proof":hex(&operation_proof(&key, &n, "device.identify", b""))});
+        let r = p.send_with_id(&mut s, 90, &req, now);
+        let salt = s.ownership.led_code().unwrap().salt;
+        assert_eq!(r, json!({"led": true, "led_salt": hex(&salt)}));
+        assert_eq!(*led.0.lock().unwrap(), vec![p.blinks, p.blinks]);
+        assert_eq!(p.send_with_id(&mut s, 90, &req, now), r, "an identical retry is replayed");
+        // Survives a restart of the service (stored with the claim).
+        let stored = s.store.saved.last().unwrap().clone();
+        assert_eq!(Ownership::from_json(&stored.to_json()), stored);
+        // A claim made before blink codes existed cannot show one.
+        let mut legacy = RpcService::new(OwnershipManager::new(Ownership::Claimed { owner_id: "p".into(), owner_key: key, led: None }), FakeNetwork::default(), MemoryStore::default());
+        let n = p.nonce(&mut legacy, now);
+        let req = json!({"op":"device.identify","proof":hex(&operation_proof(&key, &n, "device.identify", b""))});
+        assert_eq!(p.send(&mut legacy, req, now), json!({"error":"no_blink_code"}));
+    }
+
     #[test]
     fn info_value_fits_one_minimum_mtu_read() {
         assert!(INFO_VALUE.len() <= MIN_ATT_PAYLOAD + 2, "ATT_MTU 23 read returns up to 22 bytes");
@@ -828,7 +903,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut store = FileOwnershipStore { path: dir.join("ownership.json") };
         assert_eq!(store.load(), Ownership::Unclaimed);
-        let state = Ownership::Claimed { owner_id: "a".into(), owner_key: [3; 32] };
+        let state = Ownership::Claimed { owner_id: "a".into(), owner_key: [3; 32], led: None };
         store.save(&state).unwrap();
         assert_eq!(store.load(), state);
         assert_eq!(std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -870,6 +945,7 @@ mod tests {
         let sealed = crate::provisioning::unhex_vec(r["sealed"].as_str().unwrap()).unwrap();
         let plain: Value = serde_json::from_slice(&open(&key, &n, "management.enroll", &sealed).unwrap()).unwrap();
         assert_eq!(plain["ca_sha256"], json!(endpoint.ca_sha256));
+        assert_eq!(plain["pc_ca_sha256"], json!(endpoint.pc_ca_sha256.clone().unwrap()));
         assert_eq!(plain["urls"], json!(endpoint.urls()));
         let token = plain["token"].as_str().unwrap();
         assert!(token.starts_with("t3b_"));
