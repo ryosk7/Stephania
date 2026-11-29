@@ -74,9 +74,14 @@ final class LoopbackTests: XCTestCase {
     let frozen = receiver.frames(mid: "1")
     try await Task.sleep(nanoseconds: 1_500_000_000)
     XCTAssertLessThanOrEqual(receiver.frames(mid: "1") - frozen, 1, "inactive front track must stop sending")
+    // Rear keeps flowing. Wait for the frames instead of counting a fixed
+    // second: on a slow CI runner 24 fps arrive as 8-10 in some seconds.
     let rearBefore = receiver.frames(mid: "0")
-    try await Task.sleep(nanoseconds: 1_000_000_000)
-    XCTAssertGreaterThan(receiver.frames(mid: "0") - rearBefore, 10, "rear keeps flowing")
+    do {
+      try await waitUntil(5) { receiver.frames(mid: "0") - rearBefore > 10 }
+    } catch {
+      XCTFail("rear stopped flowing: \(receiver.frames(mid: "0") - rearBefore) frames in 5 s")
+    }
 
     // And back on.
     try sender.apply(plans)
