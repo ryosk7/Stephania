@@ -35,6 +35,16 @@ const ACTIVE_STATE_ACTIVATED: u32 = 2;
 const ACTIVE_STATE_DEACTIVATED: u32 = 4;
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(35);
 const SCAN_WAIT: Duration = Duration::from_secs(10);
+// NMDeviceState: below DISCONNECTED the device cannot scan (UNMANAGED, or
+// UNAVAILABLE: no wpa_supplicant, radio off or rfkill, firmware missing).
+const DEVICE_STATE_DISCONNECTED: u32 = 30;
+
+/// Whether a Wi-Fi device in this NMDeviceState can scan. Below DISCONNECTED
+/// its access point list is empty and RequestScan fails, which must not be
+/// reported as "no networks".
+pub fn wifi_can_scan(state: u32) -> bool {
+    state >= DEVICE_STATE_DISCONNECTED
+}
 
 // NM80211ApFlags / NM80211ApSecurityFlags
 const AP_FLAGS_PRIVACY: u32 = 0x1;
@@ -224,6 +234,12 @@ impl NetworkManagerDbus {
 impl NetworkBackend for NetworkManagerDbus {
     fn scan(&mut self) -> Result<Vec<ScanResult>, String> {
         let device = self.device()?;
+        let state: u32 = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device")?
+            .get_property("State").map_err(|_| "device state unavailable")?;
+        if !wifi_can_scan(state) {
+            eprintln!("stephania-provision: wifi scan: {} is not usable (NetworkManager device state {state})", self.interface);
+            return Err("wifi device unavailable".into());
+        }
         let wifi = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device.Wireless")?;
         let before: i64 = wifi.get_property("LastScan").unwrap_or(-1);
         // May fail with "scan already in progress"/rate limiting: then just
@@ -289,6 +305,14 @@ impl NetworkBackend for NetworkManagerDbus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_needs_a_usable_device() {
+        // UNKNOWN, UNMANAGED, UNAVAILABLE (e.g. no wpa_supplicant) cannot scan.
+        for s in [0, 10, 20] { assert!(!wifi_can_scan(s), "{s}"); }
+        // DISCONNECTED through ACTIVATED and beyond can.
+        for s in [30, 40, 100, 110] { assert!(wifi_can_scan(s), "{s}"); }
+    }
 
     #[test]
     fn security_mapping() {

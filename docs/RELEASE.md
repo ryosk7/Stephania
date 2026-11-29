@@ -145,6 +145,10 @@ builds are not checked for determinism. Pin a snapshot mirror
   checks that each slot's command line names its own slot. Devices on
   v0.2.0 cannot update themselves to a fixed release; install v0.2.1 or
   later from the release ZIP with the RAM installer (docs/INSTALL.md).
+- **v0.2.2 and earlier:** the Raspberry Pi image had no `wpa_supplicant`, so
+  NetworkManager kept the Wi-Fi device unavailable and Wi-Fi setup in Connect
+  showed "No networks found" without an error. A wired LAN connection still
+  worked. Install v0.2.3 or later.
 - **v0.2.1 and earlier:** the Raspberry Pi image had no Wi-Fi firmware
   (`firmware-brcm80211`) for the Pi 5's Wi-Fi chip, so Wi-Fi setup in
   Connect showed "No networks found". A wired LAN connection still worked.

@@ -9,7 +9,8 @@ it on arm64 and boots it in QEMU.
   Debian 13 "trixie" — the base of Raspberry Pi OS — plus, for the Pi
   variant, the Raspberry Pi archive (`archive.raspberrypi.com`, key pinned
   by fingerprint) for the kernel, device trees and the Pi 5 Wi-Fi firmware
-  (`firmware-brcm80211`; Debian's `wireless-regdb` alongside), the way pi-gen builds
+  (`firmware-brcm80211`; Debian's `wireless-regdb` and `wpasupplicant`, which
+  NetworkManager needs for Wi-Fi, alongside), the way pi-gen builds
   Raspberry Pi OS Lite. Packages: systemd, systemd-timesyncd (NTP; listed
   explicitly because it is only a Recommends of systemd and the build
   autoremoves everything not listed), NetworkManager, BlueZ, Avahi,
