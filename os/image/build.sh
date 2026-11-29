@@ -46,6 +46,12 @@ case $variant in
   *) echo "unknown STEPHANIA_IMAGE_VARIANT $variant" >&2; exit 1 ;;
 esac
 kernel=${STEPHANIA_IMAGE_KERNEL:-$default_kernel}
+# Pi 5 radio: the CYW43455 Wi-Fi chip (brcmfmac) loads its firmware from
+# Raspberry Pi's firmware-brcm80211 (Debian main has none). Without it there
+# is no wlan0, so Wi-Fi setup over BLE can neither scan nor join.
+# wireless-regdb is cfg80211's regulatory database. QEMU has no radio.
+hw_packages=
+if [ "$variant" = pi ]; then hw_packages=firmware-brcm80211,wireless-regdb; fi
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$(dirname "$0")" log -1 --format=%ct 2>/dev/null || date +%s)}
 extra=${STEPHANIA_IMAGE_EXTRA:-libasound2t64,libx264-164,libavcodec61,libavutil59}
 version=${STEPHANIA_IMAGE_VERSION:-0.0.0-dev}
@@ -62,7 +68,7 @@ done
 # systemd-timesyncd is only a Recommends of systemd, so it is listed (and
 # thereby kept by the autoremove in customize.sh): RTMPS certificate checks
 # need a real clock. libdbus-1-3 is what stephania-ble links against.
-runtime=systemd,systemd-sysv,systemd-timesyncd,udev,dbus,libdbus-1-3,kmod,iproute2,util-linux,mount,network-manager,bluez,avahi-daemon,avahi-utils,rauc,rauc-service,sqlite3,openssh-server,nftables,ca-certificates,ruby,curl,openssl,polkitd,$kernel,initramfs-tools${extra:+,$extra}
+runtime=systemd,systemd-sysv,systemd-timesyncd,udev,dbus,libdbus-1-3,kmod,iproute2,util-linux,mount,network-manager,bluez,avahi-daemon,avahi-utils,rauc,rauc-service,sqlite3,openssh-server,nftables,ca-certificates,ruby,curl,openssl,polkitd,$kernel,initramfs-tools${hw_packages:+,$hw_packages}${extra:+,$extra}
 build=build-essential,ruby-dev,libsqlite3-dev,libssl-dev,pkgconf
 
 rm -rf "$root"

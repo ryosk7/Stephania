@@ -46,3 +46,22 @@ r="$d/rootfs"
 awk -F'\t' '$1 == "systemd-timesyncd" {found=1} END {exit !found}' "$d/dpkg.tsv" || fail "systemd-timesyncd not installed"
 ls "$r/etc/systemd/system/"*.wants/systemd-timesyncd.service >/dev/null 2>&1 || fail "systemd-timesyncd not enabled"
 echo "PASS stephania-ble and systemd-timesyncd installed and enabled"
+# Wi-Fi: brcmfmac asks for the board-specific files first. They are symlinks
+# into cypress/ and, for the .bin, through /etc/alternatives, so resolve them
+# inside the image rather than on the build host.
+awk -F'\t' '$1 == "firmware-brcm80211" && $2 ~ /rpt/ {found=1} END {exit !found}' "$d/dpkg.tsv" || fail "Raspberry Pi firmware-brcm80211 not installed"
+awk -F'\t' '$1 == "wireless-regdb" {found=1} END {exit !found}' "$d/dpkg.tsv" || fail "wireless-regdb not installed"
+python3 - "$r" <<'PY' || fail "Pi 5 Wi-Fi firmware does not resolve in the image"
+import os, sys
+root = sys.argv[1]
+def resolve(path, hops=0):
+    full = root + path
+    if hops > 10 or not os.path.lexists(full): return None
+    if not os.path.islink(full): return full if os.path.getsize(full) > 0 else None
+    t = os.readlink(full)
+    return resolve(t if t.startswith("/") else os.path.normpath(os.path.join(os.path.dirname(path), t)), hops + 1)
+base = "/usr/lib/firmware/brcm/brcmfmac43455-sdio.raspberrypi,5-model-b"
+missing = [base + ext for ext in (".bin", ".txt", ".clm_blob") if resolve(base + ext) is None]
+if missing: sys.exit("unresolved: " + ", ".join(missing))
+PY
+echo "PASS Pi 5 Wi-Fi firmware (firmware-brcm80211 from the Raspberry Pi archive) and wireless-regdb"
