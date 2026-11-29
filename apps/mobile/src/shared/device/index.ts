@@ -3,6 +3,7 @@
 export * from './client';
 export * from './enrollment';
 export * from './errors';
+export {setUrlRefresher} from './refresh';
 export {useDeviceClient, type DeviceHandle} from './use-device-client';
 export {DeviceGate} from './device-gate';
 export {broadcastState, elapsedSince} from './status';

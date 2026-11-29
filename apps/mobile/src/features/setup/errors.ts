@@ -19,6 +19,8 @@ export function describeSetupError(e: unknown): string {
     weaker_security: 'A network with this name also requires a password, so this open one may be an impostor. Choose the secured network.',
     response_timeout: 'No response from the Stephania device. Move closer and try again.',
     bluetooth_off: 'Turn Bluetooth on.',
+    bluetooth_permission: 'Bluetooth permission is needed to find the Stephania device.',
+    device_reset: 'The Stephania device was reset or its microSD card written again. Set it up again.',
     storage_failed: 'The Stephania device could not save. Check its SD card.',
     unverifiable_device: 'This device cannot show a blink code, so this phone cannot tell it from a look-alike. Update its software (write the latest image to the microSD card) and try again.',
     identity_unconfirmed: 'Count the blinks of the green light on the device first.',

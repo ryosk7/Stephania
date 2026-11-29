@@ -41,6 +41,8 @@ export type ScanNetwork = {ssid: string; rssi: number; security: string};
  * chain to connections that name it). Absent from devices older than it.
  */
 export type ManagementEnrollment = {token: string; tokenId: string; urls: string[]; caSha256: string; pcCaSha256?: string; otpSecret?: string};
+/** Where an enrolled device answers now (management.urls), with the pins it serves. */
+export type ManagementUrls = {urls: string[]; caSha256: string; pcCaSha256?: string};
 
 /**
  * What the phone keeps from a claim to check the device's LED blink code
@@ -197,22 +199,42 @@ export class ProvisioningSession {
     const plain = open(this.ownerKey!, nonce, 'management.enroll', fromHex(r.sealed));
     if (!plain) throw new ProvisioningError('bad_seal');
     const v = JSON.parse(dec.decode(plain)) as Record<string, unknown>;
-    const urls = Array.isArray(v.urls) ? v.urls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')) : [];
-    if (typeof v.token !== 'string' || !/^t3b_[0-9a-f]{64}$/.test(v.token) || typeof v.token_id !== 'string' ||
-        typeof v.ca_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(v.ca_sha256) || urls.length === 0) {
+    if (typeof v.token !== 'string' || !/^t3b_[0-9a-f]{64}$/.test(v.token) || typeof v.token_id !== 'string') {
       throw new ProvisioningError('invalid_response');
     }
-    const enrollment: ManagementEnrollment = {token: v.token, tokenId: v.token_id, urls, caSha256: v.ca_sha256};
-    if (v.pc_ca_sha256 !== undefined) {
-      if (typeof v.pc_ca_sha256 !== 'string' || !HEX32.test(v.pc_ca_sha256)) throw new ProvisioningError('invalid_response');
-      enrollment.pcCaSha256 = v.pc_ca_sha256;
-    }
+    const enrollment: ManagementEnrollment = {token: v.token, tokenId: v.token_id, ...parseUrls(v)};
     if (v.otp_secret !== undefined) {
       if (typeof v.otp_secret !== 'string' || !/^[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=$/.test(v.otp_secret)) throw new ProvisioningError('invalid_response');
       enrollment.otpSecret = v.otp_secret;
     }
     return enrollment;
   }
+
+  /**
+   * The device's current URLs for this (already enrolled) owner, sealed
+   * like the enrollment. For when the stored URLs stop reaching it: mDNS
+   * blocked, a new DHCP address, another network. Issues no token.
+   */
+  async currentUrls(): Promise<ManagementUrls> {
+    const nonce = await this.operationNonce();
+    const r = await this.call({op: 'management.urls', proof: toHex(operationProof(this.ownerKey!, nonce, 'management.urls', new Uint8Array()))});
+    if (typeof r.sealed !== 'string') throw new ProvisioningError('invalid_response');
+    const plain = open(this.ownerKey!, nonce, 'management.urls', fromHex(r.sealed));
+    if (!plain) throw new ProvisioningError('bad_seal');
+    return parseUrls(JSON.parse(dec.decode(plain)) as Record<string, unknown>);
+  }
+}
+
+/** URLs and pins of a management.enroll / management.urls plaintext. */
+function parseUrls(v: Record<string, unknown>): ManagementUrls {
+  const urls = Array.isArray(v.urls) ? v.urls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')) : [];
+  if (typeof v.ca_sha256 !== 'string' || !HEX32.test(v.ca_sha256) || urls.length === 0) throw new ProvisioningError('invalid_response');
+  const out: ManagementUrls = {urls, caSha256: v.ca_sha256};
+  if (v.pc_ca_sha256 !== undefined) {
+    if (typeof v.pc_ca_sha256 !== 'string' || !HEX32.test(v.pc_ca_sha256)) throw new ProvisioningError('invalid_response');
+    out.pcCaSha256 = v.pc_ca_sha256;
+  }
+  return out;
 }
 
 /** The blink count for a revealed salt; the salt must match the commitment. */

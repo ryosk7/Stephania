@@ -213,8 +213,16 @@ through a NetworkManager dispatcher script
 address is certified. So an enrollment right after a Wi-Fi join over BLE
 carries the new address, and the phone has a URL that works where mDNS
 does not pass. If the refresh is late, the enrollment carries what is
-published. The phone keeps the URLs from its enrollment, so an address
-the device gets later is not known to it. `stephctl` sends no SNI,
+published. When none of the stored URLs answers later (mDNS blocked by the
+network, a new DHCP address, another network), Connect asks the device
+over Bluetooth where it is now: `management.urls` returns the current URLs
+sealed under the owner key, like the enrollment, and issues no token. The
+phone stores them only if the pins are the ones it enrolled (the PC CA may
+be new to a phone that enrolled before it existed); a device answering
+with another CA must be set up again. It asks at most once a minute and
+only when the phone is near the device. A network that isolates its
+clients is not helped by this: the address is known but not reachable.
+`stephctl` sends no SNI,
 so it always gets the device CA chain, which it pins after comparing the
 fingerprint of `GET /device-ca.pem` with Connect's maintenance screen.
 

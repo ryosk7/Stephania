@@ -114,4 +114,38 @@ describe('DeviceClient', () => {
     expect(clockFromHeaders('{"date":"nonsense"}', 0, 0)).toBeNull();
     expect(clockFromHeaders('not json', 0, 0)).toBeNull();
   });
+
+  it('asks the device where it is when no stored URL answers, once a minute at most', async () => {
+    const {native, calls} = fake({'10.0.0.7:9443': () => ({status: 200, body: JSON.stringify({state: 'idle', program: null})})});
+    let now = 0, asked = 0;
+    const c = new DeviceClient(enrollment, native, () => now, async () => { asked++; return ['https://10.0.0.7:9443/']; });
+    expect((await c.status()).state).toBe('idle');
+    expect(asked).toBe(1);
+    expect(calls.map(x => x.url)).toEqual([
+      'https://stephania.local:9443/api/v1/status', 'https://192.168.1.20:9443/api/v1/status', 'https://10.0.0.7:9443/api/v1/status']);
+    expect(calls.at(-1)!.pin).toBe(PIN);
+    expect(c.baseUrl).toBe('https://10.0.0.7:9443/');
+
+    // The new address stops answering too: asked again only after a minute.
+    const {native: down} = fake({});
+    const d = new DeviceClient(enrollment, down, () => now, async () => { asked++; return ['https://10.0.0.8:9443/']; });
+    asked = 0;
+    await expect(d.status()).rejects.toMatchObject({code: 'unreachable'});
+    await expect(d.status()).rejects.toMatchObject({code: 'unreachable'});
+    expect(asked).toBe(1);
+    now += 60_000;
+    await expect(d.status()).rejects.toMatchObject({code: 'unreachable'});
+    expect(asked).toBe(2);
+  });
+
+  it('reports a failed Bluetooth refresh and never asks for HTTP errors', async () => {
+    const {native} = fake({});
+    const c = new DeviceClient(enrollment, native, () => 0, async () => { throw new Error('Turn Bluetooth on.'); });
+    await expect(c.status()).rejects.toThrow(/Bluetooth did not work either \(Turn Bluetooth on\.\)/);
+    let asked = 0;
+    const {native: refusing} = fake({'stephania.local:9443': () => ({status: 401, body: '{}'})});
+    const r = new DeviceClient(enrollment, refusing, () => 0, async () => { asked++; return []; });
+    await expect(r.status()).rejects.toMatchObject({code: 'http_401'});
+    expect(asked).toBe(0);
+  });
 });

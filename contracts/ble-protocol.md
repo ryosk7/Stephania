@@ -13,6 +13,7 @@ Version 3 replaced the v2 setup secret (a QR code made on a web page and copied 
 **Revisions of v3** (additive; the service UUID and `protocol:3` are unchanged, and devices and phones of a release are updated together):
 - **v3.1, claim blink code:** `pairing.challenge` adds `led_commit`, `pairing.claim` adds `led_salt`, new op `device.identify`; the phone refuses to claim a device whose challenge has no `led_commit` (`unverifiable_device`) and sends no Wi-Fi password and enrolls nothing until the person confirmed the count. See [Device identity](#device-identity).
 - **v3.1, PC CA:** the `management.enroll` plaintext adds `pc_ca_sha256` (docs/AUTH.md).
+- **v3.2, current URLs:** new op `management.urls` for an enrolled owner whose stored URLs no longer reach the device (docs/AUTH.md).
 
 ## Principles
 - **Ownership is first come:** an unclaimed device belongs to the first phone that claims it. There is nothing to copy, print or scan. Whoever can write the microSD card controls the device anyway, and rewriting the card (or a factory reset with physical confirmation: an empty `factory-reset` file on the card's SELECTOR partition, consumed at boot, docs/AUTH.md) makes it claimable again.
@@ -66,6 +67,7 @@ A request is a UTF-8 JSON object with `op`; unknown keys are rejected. A failed 
 | `network.status` | — | `{state, wired, last_error?}`; `wired` is true while Ethernet is connected | no |
 | `management.endpoint` | — | `{available}`: whether LAN TLS is set up (unauthenticated hint; carries no URL or pin) | no |
 | `management.enroll` | `proof` (payload `""`) | `{sealed}`; plaintext `{token, token_id, urls, ca_sha256, pc_ca_sha256?, otp_secret?}`; `management_unavailable` until the device PKI has published an endpoint; may take up to 8 s while a new address is being certified (docs/AUTH.md) | yes |
+| `management.urls` | `proof` (payload `""`) | `{sealed}`; plaintext `{urls, ca_sha256, pc_ca_sha256?}`, sealed like `management.enroll` (operation `"management.urls"`); issues no token and rotates no secret; the phone keeps its pins and only replaces its URLs; `management_unavailable` without a published endpoint; may wait like `management.enroll` | yes |
 
 **Replay:** for operations marked "yes", the device caches the response for 60 s (8 entries), keyed by SHA-256 of `message_id ‖ request bytes`. An identical retry, even from a new BLE address after reconnecting, returns the original response without re-running the operation. Clients **must** retry with the same message id and identical bytes after a transport failure. A new id is a new request.
 - Only requests whose bytes already bind a fresh value are cached: `pairing.claim` carries the phone's fresh X25519 key, and every owner operation carries a proof over a single-use nonce. A cached response is therefore never served to an unrelated request, even when a later session (or another central) reuses the same message id, and unauthenticated requests cannot evict cached entries.
