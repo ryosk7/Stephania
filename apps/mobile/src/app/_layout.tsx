@@ -39,8 +39,9 @@ export default function Layout() {
   return (
     <>
       <StatusBar style="auto" />
-      <Stack screenOptions={{headerShown: false, contentStyle: {backgroundColor: bg}, animation: 'slide_from_right'}}>
-        <Stack.Screen name="device/[id]/camera" options={{presentation: 'fullScreenModal', animation: 'slide_from_bottom'}} />
+      {/* Portrait everywhere except the camera, which turns with the phone. */}
+      <Stack screenOptions={{headerShown: false, contentStyle: {backgroundColor: bg}, animation: 'slide_from_right', orientation: 'portrait'}}>
+        <Stack.Screen name="device/[id]/camera" options={{presentation: 'fullScreenModal', animation: 'slide_from_bottom', orientation: 'all'}} />
         <Stack.Protected guard={storybook}>
           <Stack.Screen name="storybook" />
         </Stack.Protected>

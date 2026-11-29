@@ -72,6 +72,14 @@ public final class StephaniaCameraModule: Module {
 
     Function("thermalState") { () -> String in self.currentThermal() }
 
+    /// Manual clockwise rotation per camera (0/90/180/270), or nil for automatic.
+    Function("setRotation") { (role: String, degrees: Int?) in
+      self.capture.setRotation(role, degrees: degrees)
+    }
+
+    /// Clockwise angle the camera's frames are currently rotated by.
+    Function("rotation") { (role: String) -> Int in self.capture.rotation(role) }
+
     AsyncFunction("startCapture") { (mode: String, plans: [TrackPlanRecord], promise: Promise) in
       guard ["rear", "front", "dual"].contains(mode) else { promise.reject("E_CAMERA_MODE", "unknown camera mode \(mode)"); return }
       Task {

@@ -9,9 +9,11 @@ import WebRTC
 /// from the capture queue into the WebRTC video sources (CameraTrack.push);
 /// nothing crosses the JS bridge.
 ///
-/// Output is always landscape 16:9: the connection is rotated to the
-/// device's landscape orientation in the ISP, so the Stephania device (which ignores
-/// the RTP orientation extension) receives upright frames.
+/// Output is rotated in the ISP, so the Stephania device (which ignores the
+/// RTP orientation extension) receives upright frames. Automatic rotation
+/// keeps it landscape 16:9 at the phone's landscape angle; a manual rotation
+/// (setRotation) fixes the angle per camera, and 90°/270° send portrait
+/// 9:16 frames, which the device's compositor fits into the layer.
 final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   enum Failure: Error, CustomStringConvertible {
     case permission
@@ -293,18 +295,65 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
   }
 
-  /// Keeps the output landscape and upright: the ISP rotates each
+  /// Rotation per camera. Automatic (no manual angle): the ISP rotates each
   /// connection to the horizon-level angle for the way the phone is held;
   /// portrait (and face up/down) keep the last landscape angle, so the
-  /// Stephania always receives 16:9 landscape frames.
+  /// Stephania receives 16:9 landscape frames. Manual: a fixed clockwise
+  /// angle (0, 90, 180, 270) that ignores how the phone is held.
   private var coordinators: [String: AnyObject] = [:]
   private var lastLandscape: [String: CGFloat] = [:]
   private var coordinatorObservations: [NSKeyValueObservation] = []
+  /// Session queue only. Kept across capture restarts.
+  private var manualAngle: [String: CGFloat] = [:]
+  /// Angle last applied per camera, read from any thread (lock).
+  private var appliedAngle: [String: Int] = [:]
+
+  /// Fixes the rotation of `role` to `degrees` (0/90/180/270), or back to automatic with nil.
+  func setRotation(_ role: String, degrees: Int?) {
+    sessionQueue.async {
+      if let d = degrees { self.manualAngle[role] = CGFloat(((d % 360) + 360) % 360) } else { self.manualAngle[role] = nil }
+      self.applyRotation()
+    }
+  }
+
+  /// Clockwise angle currently applied to `role` (0 when it is not capturing).
+  func rotation(_ role: String) -> Int { lock.withLock { appliedAngle[role] ?? 0 } }
+
+  /// AVCaptureVideoOrientation for a clockwise rotation angle (pre-iOS 17).
+  private static func orientation(for angle: CGFloat) -> AVCaptureVideoOrientation {
+    switch Int(angle) {
+    case 90: return .portrait
+    case 180: return .landscapeLeft
+    case 270: return .portraitUpsideDown
+    default: return .landscapeRight
+    }
+  }
+
+  private static func angle(for orientation: AVCaptureVideoOrientation) -> Int {
+    switch orientation {
+    case .portrait: return 90
+    case .landscapeLeft: return 180
+    case .portraitUpsideDown: return 270
+    default: return 0
+    }
+  }
 
   private func applyRotation() {
     let roleOutputs = lock.withLock { outputs }
+    var applied: [String: Int] = [:]
+    defer { lock.withLock { appliedAngle.merge(applied) { _, new in new } } }
     for (output, role) in roleOutputs {
       guard let c = output.connection(with: .video) else { continue }
+      if let manual = manualAngle[role] {
+        if #available(iOS 17.0, *) {
+          if c.isVideoRotationAngleSupported(manual) { c.videoRotationAngle = manual }
+          applied[role] = Int(c.videoRotationAngle)
+        } else if c.isVideoOrientationSupported {
+          c.videoOrientation = Self.orientation(for: manual)
+          applied[role] = Self.angle(for: c.videoOrientation)
+        }
+        continue
+      }
       if #available(iOS 17.0, *) {
         let coordinator: AVCaptureDevice.RotationCoordinator
         if let existing = coordinators[role] as? AVCaptureDevice.RotationCoordinator {
@@ -321,12 +370,14 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if angle == 0 || angle == 180 { lastLandscape[role] = angle }
         let target = lastLandscape[role] ?? 0
         if c.isVideoRotationAngleSupported(target) { c.videoRotationAngle = target }
+        applied[role] = Int(c.videoRotationAngle)
       } else if c.isVideoOrientationSupported {
         switch UIDevice.current.orientation {
         case .landscapeLeft: c.videoOrientation = .landscapeRight
         case .landscapeRight: c.videoOrientation = .landscapeLeft
         default: if c.videoOrientation != .landscapeLeft && c.videoOrientation != .landscapeRight { c.videoOrientation = .landscapeRight }
         }
+        applied[role] = Self.angle(for: c.videoOrientation)
       }
     }
   }

@@ -18,7 +18,9 @@ final class StephaniaCameraPreviewView: ExpoView {
     super.init(appContext: appContext)
     clipsToBounds = true
     backgroundColor = .black
-    video.videoContentMode = .scaleAspectFill
+    // Fit, not fill: a camera rotated to 90°/270° sends portrait frames, and
+    // the preview shows the whole frame the device receives.
+    video.videoContentMode = .scaleAspectFit
     addSubview(video)
   }
 

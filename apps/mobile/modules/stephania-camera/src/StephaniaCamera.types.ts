@@ -7,6 +7,8 @@
 export type CameraRole = 'rear' | 'front';
 /** What the user picked: one camera or both at once (MultiCam). */
 export type CameraMode = 'rear' | 'front' | 'dual';
+/** Manual clockwise rotation of a camera's frames. */
+export type Rotation = 0 | 90 | 180 | 270;
 /** Mirrors ProcessInfo.ThermalState / Android PowerManager thermal status buckets. */
 export type ThermalState = 'nominal' | 'fair' | 'serious' | 'critical';
 
@@ -71,5 +73,13 @@ export interface NativeCamera {
   /** Changes bitrate/fps/resolution (and active) of running tracks without renegotiation. */
   applyPlans(plans: TrackPlan[]): Promise<void>;
   closePeer(): Promise<void>;
+  /**
+   * Fixes the clockwise rotation of `role`'s frames (0/90/180/270; 90/270
+   * send portrait frames), or null for automatic (landscape, following how
+   * the phone is held). Applies to running capture and to later ones.
+   */
+  setRotation(role: CameraRole, degrees: Rotation | null): void;
+  /** Clockwise angle `role`'s frames are currently rotated by (0 when not capturing). */
+  rotation(role: CameraRole): number;
   addListener<E extends keyof CameraEvents>(event: E, listener: CameraEvents[E]): {remove(): void};
 }
