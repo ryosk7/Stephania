@@ -157,7 +157,7 @@ sequenceDiagram
   C->>E: scene.apply (4 s deadline)
   E-->>C: first frame on air
   C-->>S: SSE: program.changed
-  Note over E: on a transient fault the engine retries;<br/>after an engine restart control resumes the stream
+  Note over E: on a transient fault the engine retries,<br/>and after an engine restart control resumes the stream
 ```
 
 ### Safe updates
