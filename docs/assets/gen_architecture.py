@@ -56,7 +56,7 @@ def svg(theme):
          f'<style>{css}</style>', f'<rect class="bg" width="{W}" height="{H}" rx="20"/>']
     # section headers
     p += [f'<text class="h" x="30" y="40">INPUTS</text>',
-          f'<text class="h" x="290" y="40">STEPHANIA · RASPBERRY PI 5</text>',
+          f'<text class="h" x="290" y="40">RASPBERRY PI 5</text>',
           f'<text class="h" x="820" y="40">OUTPUT</text>',
           f'<text class="h" x="30" y="336">MANAGEMENT</text>']
     # inputs
@@ -65,7 +65,7 @@ def svg(theme):
     p.append(box(30, 230, 190, 62, "Audio", "HDMI · mic · ALSA"))
     # engine
     p.append(f'<rect class="engine" x="270" y="58" width="500" height="250" rx="18"/>')
-    p.append('<text class="t" x="520" y="88">engine (Rust)</text>')
+    p.append('<text class="t" x="520" y="88">Stephania OS</text>')
     p.append('<text class="s" x="520" y="106">no media ever leaves this box except the stream</text>')
     stages = [(290, "Sources", "decode"), (410, "Compositor", "scenes · fades"), (530, "Encode", "x264 + AAC"), (650, "RTMPS", "rustls")]
     for x, t, s in stages:
