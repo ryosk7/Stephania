@@ -64,10 +64,12 @@ class SocketTransport implements BleTransport {
 }
 vi.mock('./ble/manager', () => ({
   connectTransport: async () => new SocketTransport(link.sock!),
+  ensurePermissions: async () => true,
+  waitPoweredOn: async () => {},
   disconnect: async () => {},
 }));
 
-const {answerBlinks, blinkAgain, finishSetup, openDevice} = await import('./flow');
+const {answerBlinks, blinkAgain, finishSetup, openAsOwner, openDevice} = await import('./flow');
 const state = await import('./state');
 
 let dir = '', child: ChildProcess | undefined;
@@ -141,6 +143,26 @@ describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
     expect(enrolled).toContain('dev-2');
     expect(await state.loadOwnerKey('dev-2')).toEqual(pending);
     expect(await state.loadPendingOwnerKey('dev-2')).toBeNull();
+  });
+
+  it('reopens an owned device over Bluetooth without the blink code, for Wi-Fi settings', async () => {
+    await freshDevice();
+    await expect(openAsOwner('dev-4', 'Stephania-0004')).rejects.toMatchObject({code: 'not_owner'});
+    // Set up first (claim, count, enroll).
+    await openDevice('dev-4', 'Stephania-0004');
+    const stored = JSON.parse(readFileSync(join(dir, 'ownership.json'), 'utf8')) as {led_blinks: number};
+    expect(await answerBlinks(stored.led_blinks)).toBe(true);
+    mkdirSync(join(dir, 'pki'));
+    writeFileSync(join(dir, 'pki', 'endpoint.json'), JSON.stringify({host: 'stephania.local', port: 9443, ips: ['10.0.0.7'], urls: [], ca_sha256: 'ab'.repeat(32), not_after_unix: 2e9}));
+    expect(await finishSetup()).toBe('dev-4');
+    // Later: the owner key alone opens it; it scans, joins, and reports its URLs.
+    link.requests = [];
+    const active = await openAsOwner('dev-4', 'Stephania-0004');
+    expect(active.identityConfirmed).toBe(true);
+    expect(link.requests).not.toContain('device.identify');
+    expect(await active.session.scan()).toHaveLength(1);
+    expect(await active.session.configureWifi({ssid: 'virtual-lab', security: 'wpa-psk', psk: 'password1'})).toBe('CONNECTED');
+    expect(await active.session.currentUrls()).toEqual({urls: ['https://stephania.local:9443/', 'https://10.0.0.7:9443/'], caSha256: 'ab'.repeat(32)});
   });
 });
 
