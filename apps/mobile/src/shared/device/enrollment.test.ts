@@ -31,7 +31,7 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async (key: string) => { store.items.delete(key); },
 }));
 
-import {forgetEnrollment, loadEnrollment, loadOtpSecret, OtpSecretError, saveEnrollment} from './enrollment';
+import {forgetEnrollment, loadEnrollment, loadOtpSecret, OtpSecretError, samePins, saveEnrollment, updateEnrollmentUrls} from './enrollment';
 
 const SECRET = 'AAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const enrollment = {token: 't', tokenId: 'id', urls: ['https://stephania.local:8443'], caSha256: 'ab'.repeat(32)};
@@ -85,5 +85,31 @@ describe('maintenance code secret storage', () => {
     await saveEnrollment('dev-1', {...enrollment, otpSecret: SECRET});
     await forgetEnrollment('dev-1');
     expect([...store.items.keys()].filter(k => k.includes(Buffer.from('dev-1').toString('hex')))).toEqual([]);
+  });
+});
+
+describe('URLs reported over Bluetooth', () => {
+  beforeEach(() => { store.items.clear(); store.biometrics = true; store.prompts = 0; store.next = null; });
+  const PC = 'cd'.repeat(32);
+
+  it('replaces the URLs and keeps the token, pins and code secret', async () => {
+    await saveEnrollment('dev-1', {...enrollment, pcCaSha256: PC, otpSecret: SECRET});
+    const urls = ['https://stephania.local:8443/', 'https://10.0.0.7:8443/'];
+    expect(await updateEnrollmentUrls('dev-1', {urls, caSha256: enrollment.caSha256, pcCaSha256: PC})).toEqual(urls);
+    expect(await loadEnrollment('dev-1')).toMatchObject({token: 't', urls, caSha256: enrollment.caSha256, pcCaSha256: PC, maintenance: 'protected'});
+    expect(store.prompts).toBe(0);
+  });
+
+  it('refuses a device that answers with other pins, and stores nothing', async () => {
+    await saveEnrollment('dev-1', {...enrollment, pcCaSha256: PC});
+    await expect(updateEnrollmentUrls('dev-1', {urls: ['https://10.6.6.6:8443/'], caSha256: 'ee'.repeat(32), pcCaSha256: PC})).rejects.toThrow(/different certificate/);
+    await expect(updateEnrollmentUrls('dev-1', {urls: ['https://10.6.6.6:8443/'], caSha256: enrollment.caSha256, pcCaSha256: 'ee'.repeat(32)})).rejects.toThrow(/different certificate/);
+    expect((await loadEnrollment('dev-1'))!.urls).toEqual(enrollment.urls);
+    await expect(updateEnrollmentUrls('dev-2', {urls: ['https://10.0.0.7:8443/'], caSha256: enrollment.caSha256})).rejects.toThrow(/not set up/);
+  });
+
+  it('accepts a PC CA the device made after this phone enrolled', () => {
+    expect(samePins({caSha256: enrollment.caSha256}, {urls: [], caSha256: enrollment.caSha256, pcCaSha256: PC})).toBe(true);
+    expect(samePins({caSha256: enrollment.caSha256, pcCaSha256: PC}, {urls: [], caSha256: enrollment.caSha256})).toBe(false);
   });
 });

@@ -502,6 +502,20 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                 }
                 Ok((json!({"sealed": hex(&seal(&key, &nonce, "management.enroll", plain.to_string().as_bytes()))}), true))
             }
+            // The device's current URLs for an owner that is already
+            // enrolled, when its stored ones no longer reach the device
+            // (mDNS blocked, a new DHCP address, another network). Sealed
+            // like management.enroll; issues no token and rotates nothing.
+            "management.urls" => {
+                exact(&req, &["op", "proof"])?;
+                let proof = hex_field::<32>(&req, "proof")?;
+                let nonce = self.authorize(peer, "management.urls", b"", &proof, now)?;
+                let key = *self.ownership.owner_key().ok_or(RpcError("not_owner"))?;
+                let endpoint = self.endpoint_for_enroll().ok_or(RpcError("management_unavailable"))?;
+                let mut plain = json!({"urls": endpoint.urls(), "ca_sha256": endpoint.ca_sha256});
+                if let Some(pc) = &endpoint.pc_ca_sha256 { plain["pc_ca_sha256"] = json!(pc); }
+                Ok((json!({"sealed": hex(&seal(&key, &nonce, "management.urls", plain.to_string().as_bytes()))}), true))
+            }
             _ => Err(RpcError("unknown_op")),
         }
     }
@@ -1030,6 +1044,41 @@ mod tests {
         let plain: Value = serde_json::from_slice(&open(&key, &n, "management.enroll", &sealed).unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         (plain["urls"].clone(), took)
+    }
+
+    #[test]
+    fn urls_are_sealed_for_the_owner_and_issue_no_token() {
+        let dir = std::env::temp_dir().join(format!("stephania-urls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens = TokenStore { path: dir.join("tokens.json") };
+        let mut s = svc(FakeNetwork::default()).with_management(Management { pki_dir: dir.join("pki"), tokens: tokens.clone(), otp: Some(OtpSource::Fixed(vec![9; 20])) });
+        let mut phone = Phone::new("aa:bb");
+        let now = Instant::now();
+        let key = phone.claim(&mut s, now);
+
+        let n = phone.nonce(&mut s, now);
+        let proof = operation_proof(&key, &n, "management.urls", b"");
+        assert_eq!(phone.send(&mut s, json!({"op":"management.urls","proof":hex(&proof)}), now), json!({"error":"management_unavailable"}));
+
+        let (_, endpoint) = crate::pki::ensure(&dir.join("pki"), "stephania", &["192.168.0.9".parse().unwrap()], 9443, std::time::SystemTime::now()).unwrap();
+        // Not the owner, or a proof for another operation: rejected.
+        let n = phone.nonce(&mut s, now);
+        let bad = operation_proof(&[7u8; 32], &n, "management.urls", b"");
+        assert_eq!(phone.send(&mut s, json!({"op":"management.urls","proof":hex(&bad)}), now), json!({"error":"bad_proof"}));
+        let n = phone.nonce(&mut s, now);
+        let other = operation_proof(&key, &n, "management.enroll", b"");
+        assert_eq!(phone.send(&mut s, json!({"op":"management.urls","proof":hex(&other)}), now), json!({"error":"bad_proof"}));
+
+        let n = phone.nonce(&mut s, now);
+        let proof = operation_proof(&key, &n, "management.urls", b"");
+        let r = phone.send(&mut s, json!({"op":"management.urls","proof":hex(&proof)}), now);
+        let sealed = crate::provisioning::unhex_vec(r["sealed"].as_str().unwrap()).unwrap();
+        assert!(open(&key, &n, "management.enroll", &sealed).is_none(), "bound to the operation");
+        let plain: Value = serde_json::from_slice(&open(&key, &n, "management.urls", &sealed).unwrap()).unwrap();
+        assert_eq!(plain, json!({"urls": endpoint.urls(), "ca_sha256": endpoint.ca_sha256, "pc_ca_sha256": endpoint.pc_ca_sha256.clone().unwrap()}));
+        assert_eq!(tokens.count(), 0, "no token issued");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@
 // to its own item once biometrics are available.
 import * as SecureStore from 'expo-secure-store';
 import {Platform} from 'react-native';
-import {toHex, type ManagementEnrollment} from '@stephania/provisioning-client';
+import {toHex, type ManagementEnrollment, type ManagementUrls} from '@stephania/provisioning-client';
 
 const enrollmentKey = (deviceId: string) => 'stephania.lan.' + toHex(new TextEncoder().encode(deviceId));
 const otpKey = (deviceId: string) => enrollmentKey(deviceId) + '.otp';
@@ -113,6 +113,28 @@ export async function loadEnrollment(deviceId: string): Promise<Enrollment | nul
   // soon as they are opened; Android waits for the next Show code.
   if (Platform.OS === 'ios') stored = await migrateOtpSecret(deviceId, stored).catch(() => stored!);
   return publicEnrollment(stored);
+}
+
+/**
+ * Replaces a device's URLs with the ones it reported over Bluetooth
+ * (management.urls). The pins must be the ones this phone enrolled: a
+ * device answering with another CA is not the device it set up (or its
+ * card was rewritten), so nothing is stored and it must be set up again.
+ * Returns the URLs now stored.
+ */
+export async function updateEnrollmentUrls(deviceId: string, u: ManagementUrls): Promise<string[]> {
+  const stored = await loadStored(deviceId);
+  if (!stored) throw new Error('This phone has not set up the device.');
+  if (!samePins(stored, u)) throw new Error('The device answered with a different certificate. Set it up again.');
+  const next: StoredEnrollment = {...stored, urls: u.urls, ...(u.pcCaSha256 ? {pcCaSha256: u.pcCaSha256} : {})};
+  await SecureStore.setItemAsync(enrollmentKey(deviceId), JSON.stringify(next), opts);
+  return u.urls;
+}
+
+/** Same device CA, and the same PC CA unless this phone enrolled before it existed. */
+export function samePins(enrolled: Pick<ManagementEnrollment, 'caSha256' | 'pcCaSha256'>, reported: ManagementUrls): boolean {
+  if (reported.caSha256 !== enrolled.caSha256) return false;
+  return enrolled.pcCaSha256 === undefined || reported.pcCaSha256 === enrolled.pcCaSha256;
 }
 
 /**

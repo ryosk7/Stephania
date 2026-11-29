@@ -7,9 +7,13 @@ import {Stack} from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import {StatusBar} from 'expo-status-bar';
 import {useEffect, useState} from 'react';
+import {refreshUrlsOverBluetooth} from '@/features/setup';
+import {setUrlRefresher} from '@/shared/device';
 import {markSplashGone, restoreAppearance, useAppFonts, useColor} from '@/shared/ui';
 
 void SplashScreen.preventAutoHideAsync();
+// Unreachable enrolled devices are asked over Bluetooth where they are now.
+setUrlRefresher(refreshUrlsOverBluetooth);
 // Keep the logo up long enough to be seen, then fade it out (the fade is
 // iOS only; Android hides at once). The clock starts when JS starts, so the
 // native launch time before that comes on top.

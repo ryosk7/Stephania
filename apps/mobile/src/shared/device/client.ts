@@ -29,6 +29,8 @@ export type StoredScene = {id: string; revision: number; document: {name: string
 export type AudioInput = {id: 'hdmi' | 'mic'; enabled: boolean; device: string; channels: number; gain_db: number; muted: boolean};
 
 export const TIMEOUT_MS = 8000;
+/** At most one Bluetooth URL refresh per this interval (it takes seconds and needs the phone nearby). */
+export const REFRESH_INTERVAL_MS = 60_000;
 
 /** Device clock minus phone clock, measured at `atMs` (phone time). */
 export type DeviceClock = {offsetMs: number; atMs: number};
@@ -53,7 +55,17 @@ export class DeviceClient {
   /** From the last response that carried a Date header. */
   clock: DeviceClock | null = null;
 
-  constructor(private readonly enrollment: ManagementEnrollment, private readonly native: NativePinned, private readonly now = () => Date.now()) {
+  /** Last time the URLs were asked for again (refreshUrls), to try at most once a minute. */
+  private refreshedAt = -Infinity;
+
+  /**
+   * `refreshUrls`: when no stored URL answers (mDNS blocked, a new DHCP
+   * address, another network), asks the device where it is now (Bluetooth,
+   * features/setup/refresh.ts) and tries those URLs once. The pins never
+   * change this way.
+   */
+  constructor(private enrollment: ManagementEnrollment, private readonly native: NativePinned, private readonly now = () => Date.now(),
+    private readonly refreshUrls?: () => Promise<string[]>) {
     if (!/^[0-9a-f]{64}$/.test(enrollment.caSha256)) throw new DeviceError('bad_enrollment', 'invalid CA fingerprint');
     if (enrollment.pcCaSha256 !== undefined && !/^[0-9a-f]{64}$/.test(enrollment.pcCaSha256)) throw new DeviceError('bad_enrollment', 'invalid PC CA fingerprint');
     if (!enrollment.urls.length || enrollment.urls.some(u => !u.startsWith('https://'))) throw new DeviceError('bad_enrollment', 'enrollment URLs must be https');
@@ -99,6 +111,25 @@ export class DeviceClient {
   }
 
   private async send(path: string, method: string, body: unknown, accept: string) {
+    try {
+      return await this.sendTo(path, method, body, accept);
+    } catch (e) {
+      if (!(e instanceof DeviceError) || e.code !== 'unreachable' || !this.refreshUrls || this.now() - this.refreshedAt < REFRESH_INTERVAL_MS) throw e;
+      this.refreshedAt = this.now();
+      let urls: string[];
+      try {
+        urls = await this.refreshUrls();
+      } catch (r) {
+        throw new DeviceError('unreachable', `${e.message}. Asking the device over Bluetooth did not work either (${r instanceof Error ? r.message : String(r)}).`);
+      }
+      if (!urls.length || urls.some(u => !u.startsWith('https://'))) throw e;
+      this.enrollment = {...this.enrollment, urls};
+      this.preferred = 0;
+      return this.sendTo(path, method, body, accept);
+    }
+  }
+
+  private async sendTo(path: string, method: string, body: unknown, accept: string) {
     const urls = this.enrollment.urls;
     let lastError: unknown;
     // Try the URL that worked last first, then the others (name, then addresses).

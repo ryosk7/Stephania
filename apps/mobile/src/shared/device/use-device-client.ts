@@ -1,7 +1,8 @@
 import {useEffect, useState} from 'react';
 import PinnedFetch from '@modules/stephania-pinned-fetch';
 import {DeviceClient} from './client';
-import {enrolledDevices, loadEnrollment} from './enrollment';
+import {enrolledDevices, loadEnrollment, updateEnrollmentUrls} from './enrollment';
+import {urlRefresher} from './refresh';
 
 export type DeviceHandle =
   | {state: 'loading'}
@@ -19,7 +20,11 @@ export function useDeviceClient(deviceId: string | undefined): DeviceHandle {
         if (!alive) return;
         if (!e) { setHandle({state: 'missing'}); return; }
         const host = (() => { try { return new URL(e.urls[0]!).hostname; } catch { return ''; } })();
-        setHandle({state: 'ready', client: new DeviceClient(e, PinnedFetch), name: list.find(d => d.deviceId === deviceId)?.name ?? 'Stephania', host});
+        setHandle({state: 'ready', client: new DeviceClient(e, PinnedFetch, undefined, async () => {
+          const refresh = urlRefresher();
+          if (!refresh) throw new Error('no Bluetooth');
+          return updateEnrollmentUrls(deviceId, await refresh(deviceId));
+        }), name: list.find(d => d.deviceId === deviceId)?.name ?? 'Stephania', host});
       })
       .catch(() => alive && setHandle({state: 'missing'}));
     return () => { alive = false; };

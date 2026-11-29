@@ -147,6 +147,10 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
     const stored = JSON.parse(readFileSync(join(dir, 'tokens.json'), 'utf8')).tokens;
     expect(stored).toHaveLength(1);
     expect(JSON.stringify(stored)).not.toContain(e.token.slice(4));
+    // The current URLs again, for an enrolled phone: same pins, no new token.
+    t.loseResponseOf(1);
+    expect(await session.currentUrls()).toEqual({urls: e.urls, caSha256: pin, pcCaSha256: pcPin});
+    expect(JSON.parse(readFileSync(join(dir, 'tokens.json'), 'utf8')).tokens).toHaveLength(1);
     if (maintBin) {
       // The secret stephania-maint now verifies codes with, delivered sealed.
       const secret = JSON.parse(readFileSync(join(dir, 'maint', 'state.json'), 'utf8')).otp_secret as string;
