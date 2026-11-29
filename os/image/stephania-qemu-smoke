@@ -20,6 +20,14 @@ check "root is an overlay over a read-only SquashFS" sh -c 'findmnt -n -o FSTYPE
 check "read-only root cannot be written" sh -c '! touch /media/rofs/.stephania-write-test'
 check "data partition mounted (ext4)" sh -c 'findmnt -n -o FSTYPE /data | grep -qx ext4'
 check "state bind-mounted from data" sh -c 'findmnt -n /var/lib/stephania'
+# A profile NetworkManager saves (as for a Wi-Fi joined over BLE) lands on
+# the data partition, not in the tmpfs overlay, so it survives a reboot.
+check "NetworkManager profiles stored on the data partition (root 0700)" sh -c '
+  [ "$(stat -c "%u %a" /var/lib/stephania/networkmanager)" = "0 700" ] &&
+  nmcli connection add type dummy ifname stephsmoke0 con-name stephania-smoke autoconnect no &&
+  ls /data/stephania/varlib/networkmanager | grep -q "^stephania-smoke" &&
+  ! ls /etc/NetworkManager/system-connections | grep -q stephania-smoke; r=$?
+  nmcli connection delete stephania-smoke; exit $r'
 check "first-boot token created on data" test -s /data/stephania/config/control.env
 check "licence files of shipped packages are kept" sh -c 'test -s /usr/share/doc/libx264-164/copyright && test -s /usr/share/doc/libavcodec61/copyright'
 check "no compiler in the image" sh -c '! command -v gcc && ! command -v cc && ! command -v make'

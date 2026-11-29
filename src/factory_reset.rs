@@ -62,7 +62,7 @@ impl ResetPlan {
             trigger_dir: path("STEPHANIA_FACTORY_RESET_DIR", "/boot/selector"),
             empty_dirs,
             files: vec![path("STEPHANIA_CONTROL_ENV", "/data/stephania/config/control.env")],
-            nm_connections: Some(path("STEPHANIA_NM_CONNECTIONS", "/etc/NetworkManager/system-connections")),
+            nm_connections: Some(path("STEPHANIA_NM_CONNECTIONS", "/var/lib/stephania/networkmanager")),
         }
     }
 

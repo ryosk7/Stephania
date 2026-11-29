@@ -75,3 +75,8 @@ awk -F'\t' '$1 == "wpasupplicant" {found=1} END {exit !found}' "$d/dpkg.tsv" || 
 [ -x "$r/usr/sbin/wpa_supplicant" ] || fail "wpa_supplicant binary missing"
 [ -f "$r/usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service" ] || fail "wpa_supplicant D-Bus activation file missing"
 echo "PASS wpa_supplicant installed and D-Bus activatable"
+# Wi-Fi profiles on the data partition (the root overlay is tmpfs).
+grep -qx 'path=/var/lib/stephania/networkmanager' "$r/etc/NetworkManager/conf.d/10-stephania-keyfile.conf" || fail "NetworkManager keyfile path is not on the data partition"
+grep -qx 'RequiresMountsFor=/var/lib/stephania' "$r/etc/systemd/system/NetworkManager.service.d/stephania.conf" || fail "NetworkManager does not wait for the data partition"
+grep -q '^d /var/lib/stephania/networkmanager 0700 root root' "$r/usr/lib/tmpfiles.d/stephania.conf" || fail "no tmpfiles entry for the NetworkManager profiles"
+echo "PASS NetworkManager profiles persist on the data partition"
