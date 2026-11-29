@@ -5,137 +5,385 @@
   </picture>
 </p>
 
-# Stephania
+<h3 align="center">The broadcasting box for your next talk.</h3>
 
-**The open-source operating system for live broadcasting.**
+<p align="center">
+  Turn a Raspberry Pi 5 into a self-contained live studio.<br>
+  HDMI slides, both cameras of your phone and audio, composed on the device and streamed to YouTube Live.<br>
+  <b>No laptop. No OBS. No cloud. No terminal.</b>
+</p>
 
-[Website](https://ryosk7.github.io/Stephania/) · [Install](docs/INSTALL.md) · [Releases](https://github.com/ryosk7/Stephania/releases)
+<p align="center">
+  <a href="https://ryosk7.github.io/Stephania/"><b>Website</b></a> ·
+  <a href="https://github.com/ryosk7/Stephania/releases/latest"><b>Download</b></a> ·
+  <a href="docs/INSTALL.md"><b>Install guide</b></a> ·
+  <a href="#usage"><b>Usage</b></a> ·
+  <a href="#architecture"><b>Architecture</b></a>
+</p>
 
-Stephania turns a Raspberry Pi 5 into a self-contained broadcasting box for
-lightning talks, meetups and small events. HDMI slides, both cameras of one
-phone and audio are composed on the device and streamed to YouTube Live —
-no cloud service, no laptop running OBS, no terminal.
+<p align="center">
+  <a href="https://github.com/ryosk7/Stephania/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ryosk7/Stephania/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/ryosk7/Stephania/actions/workflows/os.yml"><img alt="OS and updates" src="https://github.com/ryosk7/Stephania/actions/workflows/os.yml/badge.svg"></a>
+  <a href="https://github.com/ryosk7/Stephania/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ryosk7/Stephania?include_prereleases&sort=semver"></a>
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-blue"></a>
+</p>
 
-The name comes from the plant genus *Stephania* and stands for
-**S**treaming and **T**ransmission **E**nvironment for **P**ortable
-**H**ardware, **A**utonomous **N**etworking and **I**ntegrated
-**A**rchitecture. The project was formerly called T3Box.
+---
+
+## Why Stephania
+
+Meetups and lightning-talk nights want a stream, but nobody wants to babysit
+a laptop running OBS at the back of the room. Stephania is a small box you
+plug the projector feed into. Your phone sets it up, your phone is the
+camera, and a browser is the control room.
+
+| | |
+|---|---|
+| 🎬 **Everything on the box** | Capture, compositing, H.264/AAC encoding and RTMPS run on the Pi. Media never goes through a cloud service. |
+| 📱 **Your phone is the crew** | **Stephania Connect** sets the device up over Bluetooth, sends its front and rear cameras, switches layouts and mutes audio. |
+| 🖥️ **A studio in the browser** | **Stephania Studio** edits scenes of HDMI, phone cameras, images and text, with fades and revision history. |
+| 🛡️ **Hard to break on stage** | A phone or browser that drops out never stops a healthy HDMI broadcast; the engine retries transient faults and resumes after a restart. |
+| 🔐 **Secure by default** | First-come Bluetooth ownership with a blink-code check, pinned TLS on the LAN, roles and CSRF in the Studio, short-lived SSH certificates for maintenance. |
+| 🔄 **Updates you can trust** | Signed A/B updates with a trial boot and automatic rollback; releases are signed in a protected environment. |
+| 🧩 **Open and hackable** | MIT-licensed Rust, Ruby and TypeScript, with an OpenAPI contract, a JSON IPC and documented protocols. |
 
 > **Status: in development.** The engine, management plane, Studio, phone
 > app, OS image and installer are implemented and tested in CI (QEMU and
-> ARM64 runners); see [Validation](#validation). Release status of every
-> part is tracked in
+> ARM64 runners). See [Validation](#validation) and
 > [docs/MASTER-ARCHITECTURE.md](docs/MASTER-ARCHITECTURE.md).
 
-## How it works
+## Ready in four steps
 
-1. **Install.** Download the release ZIP, extract it onto a FAT32 microSD
-   card and power the Pi on. A RAM installer verifies the signed payload and
-   lays out an A/B system ([docs/INSTALL.md](docs/INSTALL.md)).
-2. **Connect.** Open **Stephania Connect** near the device and tap
-   **Set up**. The first phone to claim a new device owns it (an X25519 key
-   exchange over Bluetooth LE; on iOS 18 a system sheet, no permission
-   prompts). With a LAN cable the device is ready at once; otherwise pick
-   its Wi-Fi from the list and enter the password. The phone receives a
-   pinned TLS certificate for the LAN
-   ([contracts/ble-protocol.md](contracts/ble-protocol.md)).
-3. **Produce.** **Stephania Studio** (in any browser on the LAN) edits
-   layouts of HDMI, phone cameras, images and text; Connect switches
-   layouts, mutes audio and sends the phone's front and rear cameras.
-4. **Go live.** The Rust engine composes Program, encodes H.264/AAC and
-   publishes over RTMPS. Updates arrive as signed RAUC bundles with
-   automatic rollback ([docs/UPDATE.md](docs/UPDATE.md)).
+| 1. Install | 2. Connect | 3. Produce | 4. Go live |
+|---|---|---|---|
+| Extract the release ZIP onto a FAT32 microSD card and power on the Pi. The RAM installer checks the signed payload and lays out an A/B system. | Open **Stephania Connect** near the device and tap **Set up**. Count the blinks of the green light, then plug in a LAN cable or pick the Wi-Fi. | Open **Stephania Studio** at `https://<device>.local:9443/` and build your layouts. | Enter the YouTube stream key once, press **Go live**, switch scenes from the Studio or your phone. |
 
-```text
-Stephania Connect ─ BLE ──▶ provisioning (BlueZ) ──▶ NetworkManager
-Stephania Connect ─ HTTPS ─▶ control (Ruby) ◀─ HTTPS ─ Stephania Studio
-                                  │ Unix socket (JSON IPC)
-HDMI (V4L2) ───────────▶ engine (Rust): sources ▶ compositor ▶ x264 + AAC ▶ RTMPS ▶ YouTube
-phone cameras ─ WebRTC ─▶ ┘                     ALSA audio ┘
+What you need: a Raspberry Pi 5, a microSD card, a USB HDMI
+capture dongle for the slides, and a phone with Stephania Connect.
+
+## Architecture
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <img src="docs/assets/architecture-light.svg" alt="Media flows from HDMI, phone cameras and audio through the engine's sources, compositor, encoder and RTMPS stages to YouTube Live. Connect and Studio talk to the control service over pinned HTTPS; control drives the engine over JSON IPC; Connect provisions the device over Bluetooth LE." width="100%">
+  </picture>
+</p>
+
+Two planes that never mix: **media** (black and red) stays inside the
+engine from capture to RTMPS, and **management** (blue) only sends
+commands. The animated diagram is generated by
+[`docs/assets/gen_architecture.py`](docs/assets/gen_architecture.py).
+
+### Inside the device
+
+Every component is its own systemd service with its own user and the
+smallest set of privileges it needs.
+
+```mermaid
+flowchart LR
+  subgraph Phone["📱 Stephania Connect"]
+    BLEc[BLE client]
+    API1[pinned HTTPS client]
+    Cam[camera sender]
+  end
+  Browser["🖥️ Stephania Studio<br/>(browser)"]
+  Laptop["💻 stephctl<br/>(laptop)"]
+
+  subgraph Pi["Raspberry Pi 5 · Raspberry Pi OS Lite (Debian 13)"]
+    BLE["stephania-ble<br/>GATT adapter"]
+    Prov["stephania-provision<br/>ownership · Wi-Fi · enroll"]
+    NM[(NetworkManager)]
+    Control["control<br/>Ruby · REST + SSE · :9443"]
+    Engine["engine<br/>Rust · compositor · x264 · RTMPS"]
+    Phone2["stephania-phone<br/>WebRTC receiver"]
+    Maint["stephania-maint<br/>windows · SSH certificates"]
+    SSHD["maintenance sshd"]
+    RAUC[(RAUC A/B slots)]
+  end
+  YT(["▶️ YouTube Live"])
+
+  BLEc -- Bluetooth LE --> BLE --> Prov --> NM
+  API1 -- TLS, pinned device CA --> Control
+  Browser -- TLS, PC CA --> Control
+  Cam -- WebRTC --> Phone2 -- media socket --> Engine
+  Control -- JSON IPC --> Engine
+  Control -- maint socket --> Maint --> SSHD
+  Laptop -- HTTPS + SSH --> Control
+  Laptop -.-> SSHD
+  Maint -. install bundle .-> RAUC
+  Engine -- RTMPS --> YT
 ```
 
-No media passes through the management plane, and a phone or browser
-failure never stops a healthy HDMI broadcast.
+### First setup: from a blank card to a trusted phone
 
-## Repository
+```mermaid
+sequenceDiagram
+  autonumber
+  actor You
+  participant C as Stephania Connect
+  participant D as Stephania (BLE)
+  participant L as Green LED
+  You->>C: Tap "Set up"
+  C->>D: pairing.challenge
+  D-->>C: nonce + committed salt
+  C->>D: claim (X25519 phone key)
+  D-->>C: CLAIMED, salt revealed
+  D->>L: blink N times (N bound to the claim)
+  You->>C: "It blinked N times"
+  alt Wi-Fi
+    C->>D: wifi.scan / wifi.configure (sealed PSK)
+  else LAN cable
+    Note over C,D: no password ever leaves the phone
+  end
+  C->>D: management.enroll
+  D-->>C: LAN token + device CA pin + PC CA pin + maintenance secret
+  C->>D: HTTPS on the LAN, pinned to the device CA
+```
 
-| Path | What it is |
+### Going live
+
+```mermaid
+sequenceDiagram
+  participant S as Studio / Connect
+  participant C as control
+  participant E as engine
+  participant Y as YouTube
+  S->>C: PUT /api/v1/output (admin, once)
+  S->>C: POST /api/v1/stream/start
+  C->>E: stream.start {output}
+  E->>Y: RTMPS publish (H.264 + AAC)
+  S->>C: POST /api/v1/program/transition
+  C->>E: scene.apply (4 s deadline)
+  E-->>C: first frame on air
+  C-->>S: SSE: program.changed
+  Note over E: on a transient fault the engine retries;<br/>after an engine restart control resumes the stream
+```
+
+### Safe updates
+
+```mermaid
+stateDiagram-v2
+  [*] --> Committed: slot A running
+  Committed --> Installing: steph update apply / signed .raucb
+  Installing --> Trial: bundle verified, written to slot B
+  Trial --> Committed: health checks pass, slot B marked good
+  Trial --> RolledBack: crash, failed checks or 10 min deadline
+  RolledBack --> Committed: boot slot A, restore data snapshot
+  Installing --> Committed: signature, version or slot check fails
+```
+
+Full design: [docs/MASTER-ARCHITECTURE.md](docs/MASTER-ARCHITECTURE.md) ·
+[IPC](docs/IPC.md) · [auth and trust](docs/AUTH.md) ·
+[BLE protocol](contracts/ble-protocol.md) · [updates](docs/UPDATE.md) ·
+[maintenance](docs/MAINTENANCE.md).
+
+## Usage
+
+### Install a release
+
+```bash
+# 1. Download and verify (keys are committed in this repository)
+gh release download v0.2.1 -R ryosk7/Stephania -D stephania-v0.2.1
+os/release/verify.sh stephania-v0.2.1
+
+# 2. Extract onto a FAT32 microSD card (most cards up to 32 GB already are)
+unzip stephania-v0.2.1/stephania-os-pi5.zip -d /Volumes/STEPHANIA   # your card's mount point
+
+# 3. Put the card in the Pi and power it on. Nothing else to type.
+```
+
+[docs/INSTALL.md](docs/INSTALL.md) explains the installer stages and what
+happens if power is lost, and [docs/RELEASE.md](docs/RELEASE.md) lists the
+key fingerprints.
+
+### Stephania Connect (phone)
+
+| Screen | What it does |
 |---|---|
-| `src/` | Engine (Rust): capture, compositor, encoding, RTMPS, IPC, provisioning core, PKI |
-| `services/control` | Management plane (Ruby, Sinatra, SQLite): REST + SSE API, accounts, scenes |
-| `services/ble`, `services/phone` | BLE GATT adapter and WebRTC phone receiver (Rust) |
-| `apps/studio` | Stephania Studio (React, Vite, Tailwind CSS, TanStack Router) |
-| `apps/mobile` | Stephania Connect (Expo, React Native, Uniwind, native camera and pinned-TLS modules) |
-| `packages/provisioning-client` | TypeScript BLE provisioning client |
-| `os/` | Debian 13 / Raspberry Pi OS image, RAM installer, RAUC, systemd units |
-| `contracts/` | OpenAPI, IPC and scene schemas, BLE protocol, shared test fixtures |
-| `ci/`, `tests/` | CI scripts, QEMU and virtual-lab tests, end-to-end suites |
-| `tools/stephctl` | Maintenance CLI for laptops (docs/MAINTENANCE.md) |
-| `site/` | The website on GitHub Pages (`.github/workflows/pages.yml`) |
-| `docs/` | Architecture, install, update, licensing and component documents |
-| `DESIGN.md` | Design system and UI architecture for Connect and Studio |
+| **Set up** | Claims a new device over Bluetooth, asks for the blink count, joins Wi-Fi (or uses the LAN cable) and enrolls the phone. |
+| **Control** | Go live / stop, switch layouts, mute audio, live status. |
+| **Camera** | Sends the front or rear camera to the device over WebRTC. |
+| **Open on PC** | Shares the PC certificate file through the share sheet so a laptop can open the Studio. |
+| **Maintenance** | Shows the maintenance code and, separately, the root code (behind Face ID). |
+
+To start over with a device, put an empty file named `factory-reset` on the
+card's small FAT partition and boot it: ownership, accounts, credentials,
+maintenance keys and certificates are wiped.
+
+### Stephania Studio (browser)
+
+Open `https://<device>.local:9443/` after installing the PC certificate
+from Connect. Admins manage users, camera credentials, enrolled phones and
+the **stream destination** (Settings → Stream destination; the key is
+stored on the device and never shown again). Operators run the show:
+layouts, transitions, audio and Go live.
+
+### REST API
+
+Everything the Studio does is in the OpenAPI contract
+([contracts/openapi.yaml](contracts/openapi.yaml)). Live updates come as
+Server-Sent Events from `/api/v1/events`.
+
+```bash
+DEV=https://stephania-1a2b.local:9443/api/v1
+CA=stephania-ca.crt             # the PC CA shared from Connect
+
+# Sign in (Studio account) and keep the cookie and CSRF token
+curl --cacert $CA -c jar -H 'Content-Type: application/json' \
+     -d '{"username":"alice","password":"…"}' $DEV/auth/session
+CSRF=…                          # csrf_token from the response
+
+# Status and live events
+curl --cacert $CA -b jar $DEV/status
+curl --cacert $CA -b jar -N $DEV/events
+
+# Set the YouTube destination (admin), then go live
+curl --cacert $CA -b jar -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+     -X PUT -d '{"url":"rtmps://a.rtmps.youtube.com/live2","stream_key":"xxxx-xxxx-xxxx-xxxx"}' $DEV/output
+curl --cacert $CA -b jar -H "X-CSRF-Token: $CSRF" -X POST $DEV/stream/start
+
+# Put a stored scene revision on air
+curl --cacert $CA -b jar -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+     -d '{"scene_id":"…","revision":3}' $DEV/program/transition
+```
+
+Enrolled phones and scripts can use `Authorization: Bearer t3b_…` instead
+of the cookie; roles and credentials are in [docs/AUTH.md](docs/AUTH.md).
+
+### `stephctl` — maintenance from your laptop
+
+A single static binary for macOS, Linux and Windows, attached to every
+release. It wraps your system `ssh`/`scp` with a pinned device CA and
+short-lived certificates, so no SSH keys are ever stored.
+
+```text
+stephctl login [<device>] [--username <name>] [--password-stdin] [--trust <fingerprint>]
+stephctl logout [<device>]
+stephctl devices
+stephctl ssh [<device>] [--root] [--keep-window] [--code <code>] [-- <command…>]
+stephctl cp [--root] [--keep-window] [--code <code>] <src…> <dst>     (scp syntax, device:path)
+stephctl window [<device>] [--close | --revoke <serial>]
+stephctl forget <device>
+```
+
+```bash
+stephctl login                          # finds the device over mDNS, compare the fingerprint with Connect
+stephctl ssh                            # asks for the code shown in Connect, opens a 'maint' shell
+stephctl ssh -- steph status            # run one command
+stephctl cp ./update.raucb stephania-1a2b:/var/lib/stephania/inbox/
+stephctl ssh --root                     # asks for the separate root code from Connect
+stephctl window --revoke 42             # revoke one certificate of the open window
+```
+
+A window closes by itself (after at most 60 minutes, 30 for root) or when
+the last session `stephctl` started ends, and closing a window ends its SSH
+sessions. Details:
+[docs/MAINTENANCE.md](docs/MAINTENANCE.md).
+
+### `steph` — on the device
+
+Inside a maintenance shell, `steph` is the one tool for diagnosis and safe
+changes. Add `--json` to any command for machine-readable output.
+
+```text
+steph status                          version, slot, uptime, services, network, temperature, disk, session
+steph whoami                          this session: user, level, account, window, certificate expiry
+steph logs [<service>] [-f] [-n <lines>] [--since <time>] [--boot <n>]
+steph services                        every Stephania unit: state, since, restarts, memory
+steph net | hw | time | disk          network, hardware, clock and storage details
+steph update status                   slots, booted slot, trial boot, RAUC
+steph diag [-o <file>|-]              evidence bundle (tar.gz), secrets excluded
+steph restart <service> [--while-live]
+steph reboot [--while-live]
+steph update apply <bundle> [--while-live]
+steph window close
+```
+
+Services: `engine control phone ble provision pki update maint`. Commands
+that would interrupt a live stream refuse unless you pass `--while-live`.
+
+### The engine on a development machine
+
+```bash
+sudo apt install libasound2-dev libclang-dev libx264-dev libavcodec-dev libavutil-dev pkg-config
+cargo build --release --locked --bin stephania
+
+export STEPHANIA_VIDEO=/dev/video0 STEPHANIA_AUDIO=plughw:1,0
+export STEPHANIA_WIDTH=1920 STEPHANIA_HEIGHT=1080 STEPHANIA_FPS=30 STEPHANIA_BITRATE_KBPS=6000
+export STEPHANIA_OUTPUT='rtmps://a.rtmps.youtube.com/live2/YOUR_STREAM_KEY'   # development only, never commit it
+./target/release/stephania
+```
+
+| Variable | Meaning |
+|---|---|
+| `STEPHANIA_VIDEO`, `STEPHANIA_AUDIO` | V4L2 capture device and ALSA input |
+| `STEPHANIA_WIDTH`, `STEPHANIA_HEIGHT`, `STEPHANIA_FPS` | output format |
+| `STEPHANIA_BITRATE_KBPS`, `STEPHANIA_AUDIO_BITRATE_KBPS`, `STEPHANIA_PRESET` | encoder settings |
+| `STEPHANIA_OUTPUT` | RTMPS URL with key; development fallback only (devices use `PUT /api/v1/output`) |
+| `STEPHANIA_ENGINE_SOCKET` | JSON IPC socket ([docs/IPC.md](docs/IPC.md)) |
+| `STEPHANIA_TEST_SOURCES` | synthetic sources instead of capture hardware |
 
 ## Development
 
-Enable the repository hooks once per clone. The pre-commit hook compresses staged PNG and JPEG files (needs `pngquant optipng jpegoptim`), and CI rejects uncompressed images:
-
 ```bash
-git config core.hooksPath .githooks
+git config core.hooksPath .githooks     # once per clone: English check + image compression
 ```
 
-**English only.** Commit messages, pull request titles and descriptions, code
-comments and docs are written in English. `ci/check-english.py` enforces it
-in the `commit-msg` and `pre-commit` hooks, in the English workflow on every
+| Part | Commands |
+|---|---|
+| Engine and services (Rust) | `cargo test` · `cargo clippy --all-targets -- -D warnings` |
+| Control (Ruby) | `cd services/control && bundle install && bundle exec ruby test/control_test.rb` (one file per suite in `test/`) |
+| Studio | `cd apps/studio && npm ci && npm run dev` · `npm run storybook` |
+| Connect | `cd apps/mobile && npm ci && npx expo run:ios` (development build) · `npm run storybook:web` |
+| Provisioning client | `cd packages/provisioning-client && npm ci && npm test` |
+| OS image | `os/image/build.sh` ([docs/IMAGE.md](docs/IMAGE.md)) |
+| Architecture diagram | `python3 docs/assets/gen_architecture.py docs/assets` |
+
+**English only.** Commit messages, pull request titles and descriptions,
+code comments and docs are in English. `ci/check-english.py` enforces it in
+the `commit-msg` and `pre-commit` hooks, in the English workflow on every
 pull request, and for Claude Code through the `PreToolUse` hook in
 `.claude/settings.json`. Non-English text inside string literals (test data
 such as Unicode SSIDs) is allowed.
 
-**Engine** (Linux; native media needs `libasound2-dev libclang-dev libx264-dev libavcodec-dev libavutil-dev pkg-config`):
+### Repository map
 
-```bash
-cargo test
-cargo build --release --locked --bin stephania
-```
-
-Configuration is by environment variables, for example:
-
-```bash
-export STEPHANIA_VIDEO=/dev/video0 STEPHANIA_AUDIO=plughw:1,0
-export STEPHANIA_WIDTH=1920 STEPHANIA_HEIGHT=1080 STEPHANIA_FPS=30 STEPHANIA_BITRATE_KBPS=6000
-export STEPHANIA_OUTPUT='rtmps://a.rtmps.youtube.com/live2/YOUR_STREAM_KEY'   # development only; never commit stream keys
-./target/release/stephania
-```
-
-On a device the stream destination is set by an admin in the Studio
-(Settings → Stream destination, `PUT /api/v1/output`). Control keeps it in
-a 0600 file on /data and passes it to the engine with each stream start;
-`STEPHANIA_OUTPUT` is only the fallback when none is stored
-([docs/AUTH.md](docs/AUTH.md#stream-destination)).
-
-The engine is controlled over its Unix socket (`STEPHANIA_ENGINE_SOCKET`,
-[docs/IPC.md](docs/IPC.md)), normally through the control service.
-
-**Studio:** `cd apps/studio && npm ci && npm run dev` · Storybook: `npm run storybook`
-
-**Connect:** `cd apps/mobile && npm ci && npx expo run:ios` (a development
-build; the app has native modules) · Storybook on the web:
-`npm run storybook:web`, on the phone: `npm run storybook`
-
-**OS image:** `os/image/build.sh` (see [docs/IMAGE.md](docs/IMAGE.md)); the
-CI builds the QEMU and Raspberry Pi variants and boots the QEMU one.
+| Path | What it is |
+|---|---|
+| `src/` | Engine (Rust): capture, compositor, encoding, RTMPS, IPC, provisioning core, PKI, maintenance |
+| `services/control` | Management plane (Ruby, Sinatra, SQLite): REST + SSE API, accounts, scenes |
+| `services/ble`, `services/phone` | BLE GATT adapter and WebRTC phone receiver (Rust) |
+| `apps/studio` | Stephania Studio (React, Vite, Tailwind CSS, TanStack Router) |
+| `apps/mobile` | Stephania Connect (Expo, React Native, native camera and pinned-TLS modules) |
+| `packages/provisioning-client` | TypeScript BLE provisioning client |
+| `tools/stephctl` | Maintenance CLI for laptops |
+| `os/` | Raspberry Pi OS Lite image, RAM installer, RAUC, nftables, systemd units |
+| `contracts/` | OpenAPI, IPC and scene schemas, BLE protocol, shared test vectors |
+| `ci/`, `tests/` | CI scripts, QEMU and virtual-lab tests, end-to-end suites |
+| `site/` | The website on GitHub Pages |
+| `docs/` | Architecture and component documents |
+| `DESIGN.md` | Design system and UI architecture for Connect and Studio |
 
 ## Validation
 
 CI runs unit and contract tests across Rust, Ruby and TypeScript;
-end-to-end tests of BLE provisioning, Wi-Fi, LAN TLS, the Studio, phone
-WebRTC, the RAM installer (with power cuts at every stage) and A/B
-updates; and native encoding and RTMPS transport on ARM64 runners
-([ci/README.md](ci/README.md)).
-`native_worker_running` reports worker activity, never confirmed YouTube
-ingest.
+end-to-end tests of BLE provisioning, Wi-Fi (hwsim), LAN TLS, the Studio,
+phone WebRTC, maintenance SSH, the RAM installer (with power cuts at every
+stage) and A/B updates; boots the OS image in QEMU; and runs native
+encoding and RTMPS transport on ARM64 runners ([ci/README.md](ci/README.md)).
+Release signing runs in a protected environment, and every third-party
+action is pinned to a commit SHA.
+
+## About the name
+
+*Stephania* is a plant genus, and the name stands for **S**treaming and
+**T**ransmission **E**nvironment for **P**ortable **H**ardware,
+**A**utonomous **N**etworking and **I**ntegrated **A**rchitecture. The
+project was formerly called T3Box.
 
 ## Licence
 
-Stephania's own code is MIT ([LICENSE](LICENSE)). What else ships in the
-OS image and the apps, and under which terms, is in
+Stephania's own code is MIT ([LICENSE](LICENSE)). What else ships in the OS
+image and the apps, and under which terms, is in
 [docs/LICENSING.md](docs/LICENSING.md).
