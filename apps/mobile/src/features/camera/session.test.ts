@@ -29,6 +29,8 @@ class FakeNative implements NativeCamera {
   async setAnswer(sdp: string) { this.answer = sdp; this.log.push('answer'); }
   async applyPlans(plans: TrackPlan[]) { this.applied.push(plans); }
   async closePeer() { this.log.push('close'); }
+  setRotation() {}
+  rotation = () => 0;
   addListener<E extends keyof CameraEvents>(event: E, f: CameraEvents[E]) {
     const set = (this.handlers[event] ??= new Set() as never) as Set<CameraEvents[E]>;
     set.add(f);

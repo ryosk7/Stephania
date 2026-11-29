@@ -89,10 +89,17 @@ encodes and transports; TypeScript decides. An Android implementation
 provides the same interface and reuses everything in `src/features/camera`.
 
 - **Capture** (`ios/CameraCapture.swift`): built-in wide cameras,
-  `AVCaptureMultiCamSession` for rear+front. Output is always landscape
-  16:9: each connection is rotated in the ISP to the horizon-level angle
-  (iOS 17 `RotationCoordinator`), because stephania-phone ignores the RTP
-  orientation extension. Frames go from the capture queue straight into
+  `AVCaptureMultiCamSession` for rear+front. Rotation happens in the ISP,
+  because stephania-phone ignores the RTP orientation extension. Automatic
+  (the default) keeps the output landscape 16:9: each connection is rotated
+  to the horizon-level angle (iOS 17 `RotationCoordinator`). Each camera can
+  instead be fixed to 0°, 90°, 180° or 270° from its preview (rotate
+  button, "Auto" to go back), for a phone mounted in any position; 90° and
+  270° send portrait 9:16 frames, which the compositor fits into the layer
+  like any other source. The choice is stored on the phone
+  (`src/features/camera/rotation.ts`) and can change while sending. The
+  camera screen is the only one that turns with the phone; the rest of the
+  app stays portrait. Frames go from the capture queue straight into
   the WebRTC video sources; no frame crosses the JS bridge.
 - **Profiles** (§12): dual `720p30+720p30`, `720p30+540p24`,
   `540p24+540p24`; a profile is offered only if a multi-cam session

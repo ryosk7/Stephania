@@ -6,6 +6,7 @@ const web: NativeCamera = {
   thermalState: () => 'nominal',
   startCapture: unsupported, stopCapture: async () => {}, createOffer: unsupported, setAnswer: unsupported,
   applyPlans: async () => {}, closePeer: async () => {},
+  setRotation: () => {}, rotation: () => 0,
   addListener: () => ({remove() {}}),
 };
 export default web;
