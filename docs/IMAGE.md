@@ -8,7 +8,8 @@ it on arm64 and boots it in QEMU.
 - Raspberry Pi OS Lite reference (§6): an mmdebstrap root filesystem of
   Debian 13 "trixie" — the base of Raspberry Pi OS — plus, for the Pi
   variant, the Raspberry Pi archive (`archive.raspberrypi.com`, key pinned
-  by fingerprint) for the kernel and device trees, the way pi-gen builds
+  by fingerprint) for the kernel, device trees and the Pi 5 Wi-Fi firmware
+  (`firmware-brcm80211`; Debian's `wireless-regdb` alongside), the way pi-gen builds
   Raspberry Pi OS Lite. Packages: systemd, systemd-timesyncd (NTP; listed
   explicitly because it is only a Recommends of systemd and the build
   autoremoves everything not listed), NetworkManager, BlueZ, Avahi,

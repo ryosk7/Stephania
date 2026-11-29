@@ -164,6 +164,10 @@ export class ProvisioningSession {
   async scan(): Promise<ScanNetwork[]> {
     const nonce = await this.operationNonce();
     const r = await this.call({op: 'wifi.scan', proof: toHex(operationProof(this.ownerKey!, nonce, 'wifi.scan', new Uint8Array()))});
+    // A device that cannot scan (no Wi-Fi adapter, NetworkManager failure)
+    // answers an empty list plus scan_error: report it instead of showing
+    // "No networks found".
+    if (typeof r.scan_error === 'string') throw new ProvisioningError(r.scan_error);
     return (r.networks as ScanNetwork[] | undefined) ?? [];
   }
 
