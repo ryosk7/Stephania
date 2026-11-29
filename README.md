@@ -66,7 +66,7 @@ capture dongle for the slides, and a phone with Stephania Connect.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-    <img src="docs/assets/architecture-light.svg" alt="Media flows from HDMI, phone cameras and audio through the engine's sources, compositor, encoder and RTMPS stages to YouTube Live. Connect and Studio talk to the control service over pinned HTTPS; control drives the engine over JSON IPC; Connect provisions the device over Bluetooth LE." width="100%">
+    <img src="docs/assets/architecture-light.svg" alt="Media flows from HDMI, phone cameras and audio through Stephania OS (sources, compositor, encoder and RTMPS) to YouTube Live. Connect and Studio talk to the control service over pinned HTTPS; control drives the engine over JSON IPC; Connect provisions the device over Bluetooth LE." width="100%">
   </picture>
 </p>
 
