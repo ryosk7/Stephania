@@ -102,6 +102,10 @@ install -D -m 0644 "$repo/os/avahi/stephania.service" "$r/etc/avahi/services/ste
 # carry an address URL besides <host>.local (os/networkmanager/50-stephania-pki).
 # NetworkManager runs only root-owned scripts that others cannot write.
 install -D -m 0755 -o root -g root "$repo/os/networkmanager/50-stephania-pki" "$r/etc/NetworkManager/dispatcher.d/50-stephania-pki"
+# Wi-Fi profiles on the data partition, so a Wi-Fi joined over BLE is still
+# joined after a reboot (the root overlay is tmpfs).
+install -D -m 0644 "$repo/os/networkmanager/10-stephania-keyfile.conf" "$r/etc/NetworkManager/conf.d/10-stephania-keyfile.conf"
+install -D -m 0644 "$repo/os/networkmanager/stephania.service.conf" "$r/etc/systemd/system/NetworkManager.service.d/stephania.conf"
 # Control code location used by stephania-control.service.
 sed -i 's#^WorkingDirectory=.*#WorkingDirectory=/opt/stephania/control#' "$r/etc/systemd/system/stephania-control.service"
 sed -i 's#^ExecStart=/usr/bin/bundle#ExecStart=/usr/local/bin/bundle#' "$r/etc/systemd/system/stephania-control.service"

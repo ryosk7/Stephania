@@ -11,7 +11,9 @@ it on arm64 and boots it in QEMU.
   by fingerprint) for the kernel, device trees and the Pi 5 Wi-Fi firmware
   (`firmware-brcm80211`; Debian's `wireless-regdb` and `wpasupplicant`, which
   NetworkManager needs for Wi-Fi, alongside), the way pi-gen builds
-  Raspberry Pi OS Lite. Packages: systemd, systemd-timesyncd (NTP; listed
+  Raspberry Pi OS Lite. NetworkManager keeps its profiles (the Wi-Fi joined
+  over BLE, with its password) in `/var/lib/stephania/networkmanager` on the
+  data partition, since the root overlay is tmpfs. Packages: systemd, systemd-timesyncd (NTP; listed
   explicitly because it is only a Recommends of systemd and the build
   autoremoves everything not listed), NetworkManager, BlueZ, Avahi,
   RAUC (+ D-Bus service), SQLite, Ruby, the native engine's runtime
