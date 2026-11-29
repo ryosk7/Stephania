@@ -145,3 +145,8 @@ builds are not checked for determinism. Pin a snapshot mirror
   checks that each slot's command line names its own slot. Devices on
   v0.2.0 cannot update themselves to a fixed release; install v0.2.1 or
   later from the release ZIP with the RAM installer (docs/INSTALL.md).
+- **v0.2.1 and earlier:** the Raspberry Pi image had no Wi-Fi firmware
+  (`firmware-brcm80211`) for the Pi 5's Wi-Fi chip, so Wi-Fi setup in
+  Connect showed "No networks found". A wired LAN connection still worked.
+  v0.2.2 ships the firmware; install it from the release ZIP
+  (docs/INSTALL.md) or apply its update bundle (docs/UPDATE.md).
