@@ -5,23 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stephania — the open-source broadcasting box</title>
 <meta name="description" content="Turn a Raspberry Pi 5 into a self-contained live studio. HDMI slides, your phone's cameras and audio, composed on the device and streamed to YouTube Live. No laptop, no OBS, no cloud.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ryosk7.github.io/Stephania/">
 <meta property="og:title" content="Stephania — the open-source broadcasting box">
 <meta property="og:description" content="A Raspberry Pi 5 that streams your talk to YouTube Live. No laptop, no OBS, no cloud.">
+<meta property="og:image" content="https://ryosk7.github.io/Stephania/brand/stephania-mark-512.png">
+<meta name="twitter:card" content="summary">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="brand/stephania-mark-64.png" type="image/png">
 <link rel="apple-touch-icon" href="brand/stephania-mark-128.png">
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
+<a class="skip" href="#top">Skip to content</a>
 <header class="nav">
   <div class="wrap nav-row">
     <a class="brand" href="#top" aria-label="Stephania home"><img class="mark" src="brand/stephania-mark-64.png" width="32" height="32" alt="">Stephania</a>
     <nav aria-label="Sections">
       <a href="#how">How it works</a>
-      <a href="#start">Get started</a>
       <a href="#features">Features</a>
+      <a href="#security">Security</a>
+      <a href="#faq">FAQ</a>
       <a class="gh" href="https://github.com/ryosk7/Stephania" aria-label="Stephania on GitHub">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.27 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        <span class="gh-label">GitHub</span>
       </a>
     </nav>
   </div>
@@ -42,6 +49,11 @@
           <a class="btn ghost" href="#start">Set up in 4 steps</a>
         </div>
         <p class="fine" id="download-meta">Signed ZIP · extract onto a microSD card, no flashing tool</p>
+        <ul class="trust" aria-label="Promises">
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>No account</li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>No cloud relay</li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>No terminal</li>
+        </ul>
       </div>
       <div class="hero-art" aria-hidden="true">
         <div class="glow"></div>
@@ -58,7 +70,7 @@
           <rect x="99" y="17" width="12" height="2.5" rx="0.6" fill="#18181B"/><rect x="99" y="36" width="12" height="2.5" rx="0.6" fill="#2563EB"/>
           <rect x="92" y="51" width="22" height="20" rx="1.5" fill="#C4C8CD"/><rect x="98" y="56" width="12" height="10" rx="1" fill="#3F3F46"/>
           <g fill="#C4C8CD"><rect x="16" y="74" width="10" height="6" rx="2"/><rect x="32" y="74" width="9" height="6" rx="1.5"/><rect x="46" y="74" width="9" height="6" rx="1.5"/></g>
-          <circle cx="84" cy="70" r="2.6" fill="#F04438"/>
+          <circle class="act" cx="84" cy="70" r="2.6" fill="#22C55E"/>
         </svg>
         <div class="phone">
           <div class="phone-top"><span class="pill"><i></i>LIVE 00:42:17</span><span class="phone-name">Hall A</span></div>
@@ -86,33 +98,55 @@
     </div>
   </section>
 
-  <section id="how" class="band">
+  <section class="band" aria-labelledby="usecases-h">
     <div class="wrap">
-      <h2>Everything happens on the box.</h2>
-      <p class="sub">Plug in the projector feed, point your phone, press Go live. A phone or browser that drops out never stops a healthy HDMI broadcast.</p>
-      <div class="flow">
-        <div class="inputs">
-        <div class="node"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><b>HDMI</b><small>slides from any laptop</small></div>
-        <div class="node"><span class="ic"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg></span><b>Phone</b><small>front and rear cameras</small></div>
-        <div class="node"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><b>Audio</b><small>USB or HDMI</small></div>
-        </div>
-        <div class="arrow" aria-hidden="true"></div>
-        <div class="node core"><span class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/></svg></span><b>Stephania</b><small>compose · encode · stream</small></div>
-        <div class="arrow" aria-hidden="true"></div>
-        <div class="node live-node"><span class="ic"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg></span><b>YouTube Live</b><small>over RTMPS</small></div>
+      <p class="kicker">Made for</p>
+      <h2 id="usecases-h">The rooms where nobody is “the AV person”.</h2>
+      <div class="cases">
+        <article>
+          <span class="ic"><svg viewBox="0 0 24 24"><path d="M12 2v4M5 7l2.5 2.5M19 7l-2.5 2.5"/><rect x="4" y="11" width="16" height="10" rx="2"/></svg></span>
+          <h3>Meetups and lightning talks</h3>
+          <p>Five speakers, five laptops, one HDMI cable. The stream keeps going while the next speaker plugs in.</p>
+        </article>
+        <article>
+          <span class="ic"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4-9-4Z"/><path d="M7 9v5c0 1.7 2.2 3 5 3s5-1.3 5-3V9"/></svg></span>
+          <h3>Workshops and study groups</h3>
+          <p>Slides and a phone on a tripod for the hands-on part, switched from the Studio or your pocket.</p>
+        </article>
+        <article>
+          <span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M9 16v4M15 16v4"/></svg></span>
+          <h3>Side rooms of small conferences</h3>
+          <p>One box per room, set up by whoever is there. No laptop left running at the back.</p>
+        </article>
       </div>
     </div>
   </section>
 
-  <section id="start" class="band alt">
+  <section id="how" class="band alt">
     <div class="wrap">
+      <p class="kicker">How it works</p>
+      <h2>Everything happens on the box.</h2>
+      <p class="sub">Plug in the projector feed, point your phone, press Go live. Media flows through the device and out to YouTube; your phone and browser only send commands. A phone or browser that drops out never stops a healthy HDMI broadcast.</p>
+      <figure class="arch">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+          <img src="assets/architecture-light.svg" width="1000" height="520" loading="lazy" alt="HDMI slides, phone cameras and audio flow into Stephania OS on a Raspberry Pi 5, through sources, compositor, encoder and RTMPS stages, out to YouTube Live. Stephania Connect and Stephania Studio talk to the control service over pinned HTTPS, control drives the engine over JSON IPC, and Connect sets the device up over Bluetooth LE.">
+        </picture>
+        <figcaption>Media (black and red) never leaves the box except as the stream. Management (blue) only sends commands.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="start" class="band">
+    <div class="wrap">
+      <p class="kicker">Get started</p>
       <h2>Ready in four steps.</h2>
       <p class="sub">No monitor, keyboard or terminal. The phone app does the rest.</p>
       <ol class="steps">
         <li><span class="n">1</span><h3>Download</h3><p>Get <code>stephania-os-pi5.zip</code> from the latest release.</p></li>
         <li><span class="n">2</span><h3>Copy to microSD</h3><p>Extract the ZIP onto a FAT32 microSD card. That's it — no flashing tool.</p></li>
         <li><span class="n">3</span><h3>Power on</h3><p>Insert the card and power the Pi 5. It verifies the signed system and installs itself.</p></li>
-        <li><span class="n">4</span><h3>Tap Set up</h3><p>Open Stephania Connect nearby. The first phone to set it up owns it. Plug in a LAN cable, or pick its Wi-Fi.</p></li>
+        <li><span class="n">4</span><h3>Tap Set up</h3><p>Open Stephania Connect nearby and count the blinks of the green light. Plug in a LAN cable, or pick its Wi-Fi.</p></li>
       </ol>
       <div class="cta-row">
         <a class="btn primary" href="https://github.com/ryosk7/Stephania/releases" data-download>Download</a>
@@ -121,16 +155,124 @@
     </div>
   </section>
 
-  <section id="features" class="band">
+  <section id="features" class="band alt">
     <div class="wrap">
+      <p class="kicker">Features</p>
       <h2>Made for meetups, not studios.</h2>
       <div class="grid">
         <article><span class="ic"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5"/><circle cx="12" cy="8" r="2"/></svg></span><h3>Your phone is the camera</h3><p>Stephania Connect sends both cameras over WebRTC and switches layouts with one tap.</p></article>
-        <article><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18M8 4v5"/></svg></span><h3>Studio in the browser</h3><p>Arrange slides, cameras, images and text in Stephania Studio from any browser on the LAN.</p></article>
-        <article><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.4 8 9 4.6-.6 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span><h3>Private by design</h3><p>No account, no cloud relay. The owner key stays on your phone; the LAN uses a pinned TLS certificate.</p></article>
+        <article><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18M8 4v5"/></svg></span><h3>Studio in the browser</h3><p>Arrange slides, cameras, images and text in Stephania Studio from any browser on the LAN, with fades and revision history.</p></article>
+        <article><span class="ic"><svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span><h3>Keeps going on stage</h3><p>Transient faults are retried and a restarted engine resumes the stream. A dropped phone never takes the HDMI feed with it.</p></article>
         <article><span class="ic"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></span><h3>Updates that roll back</h3><p>Signed RAUC bundles install to the other slot; a failed boot returns to the last good system.</p></article>
         <article><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/></svg></span><h3>Wired or Wi-Fi</h3><p>With a LAN cable it's ready at once. Otherwise choose a network from the list the box can see.</p></article>
         <article><span class="ic"><svg viewBox="0 0 24 24"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg></span><h3>Open, end to end</h3><p>Rust engine, Ruby control plane, React Studio and an Expo app, all MIT on GitHub.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="compare-h">
+    <div class="wrap">
+      <p class="kicker">Why a box</p>
+      <h2 id="compare-h">Stop babysitting a laptop at the back of the room.</h2>
+      <div class="compare">
+        <div class="col before">
+          <h3>The usual setup</h3>
+          <ul>
+            <li>A laptop running streaming software for the whole event</li>
+            <li>Someone who knows how it is wired up, watching it</li>
+            <li>Sleep, updates and low battery are your problem</li>
+            <li>The stream key lives in a desktop app on someone's machine</li>
+          </ul>
+        </div>
+        <div class="col after">
+          <h3><img src="brand/stephania-mark-64.png" width="22" height="22" alt="">With Stephania</h3>
+          <ul>
+            <li>A dedicated Pi 5 that does one job: compose and stream</li>
+            <li>Anyone with the phone app can run the show</li>
+            <li>Signed updates with automatic rollback</li>
+            <li>The stream key is stored on the device and never shown again</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="security" class="band stage-band">
+    <div class="wrap">
+      <p class="kicker">Security</p>
+      <h2>Private by design. Hard to hijack.</h2>
+      <p class="sub">A box on shared venue Wi-Fi should not be easy to take over. Every link is authenticated, and every privileged step needs something only the owner has.</p>
+      <div class="grid sec">
+        <article><span class="ic"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2Z"/></svg></span><h3>Blink-code ownership</h3><p>The first phone to set the box up owns it, and proves it is talking to the real one by counting the green light's blinks.</p></article>
+        <article><span class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><h3>Pinned TLS on the LAN</h3><p>Phones pin the device's own certificate authority; PCs get a separate one that can only vouch for the device's name.</p></article>
+        <article><span class="ic"><svg viewBox="0 0 24 24"><path d="m15.5 7.5 3 3L22 7l-3-3M2 22l6.5-6.5M21 2l-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg></span><h3>Short-lived maintenance</h3><p>SSH access needs a code from the owner's phone, uses five-minute certificates and ends when the window closes.</p></article>
+        <article><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.4 8 9 4.6-.6 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span><h3>Signed releases</h3><p>Images and updates are signed in a protected release environment and checked on the device before they run.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="band alt" aria-labelledby="dev-h">
+    <div class="wrap dev">
+      <div>
+        <p class="kicker">For tinkerers</p>
+        <h2 id="dev-h">Open all the way down.</h2>
+        <p class="sub">An OpenAPI contract, a JSON IPC to the engine and a laptop CLI for maintenance. Script it, extend it, or read every line.</p>
+        <ul class="chips" aria-label="Built with">
+          <li>Rust</li><li>Ruby · Sinatra</li><li>React · Vite</li><li>Expo</li><li>Raspberry Pi OS</li><li>RAUC</li>
+        </ul>
+        <div class="cta-row">
+          <a class="btn ghost" href="https://github.com/ryosk7/Stephania#usage">Read the usage guide</a>
+        </div>
+      </div>
+      <pre class="term" aria-label="Example commands"><code><span class="c"># trust the box once, compare the fingerprint with Connect</span>
+<span class="p">$</span> stephctl login
+<span class="c"># a maintenance shell with a five-minute certificate</span>
+<span class="p">$</span> stephctl ssh -- steph status
+<span class="c"># the same API the Studio uses</span>
+<span class="p">$</span> curl --cacert stephania-ca.crt -b jar \
+    https://stephania.local:9443/api/v1/status
+<span class="p">$</span> curl -N … /api/v1/events   <span class="c"># live updates (SSE)</span></code></pre>
+    </div>
+  </section>
+
+  <section id="faq" class="band" aria-labelledby="faq-h">
+    <div class="wrap faq">
+      <p class="kicker">FAQ</p>
+      <h2 id="faq-h">Questions, answered.</h2>
+      <details>
+        <summary>What hardware do I need?</summary>
+        <p>A Raspberry Pi 5, a microSD card, a USB HDMI capture dongle for the slides, and a phone with Stephania Connect. A LAN cable is optional.</p>
+      </details>
+      <details>
+        <summary>Does it need an account or a cloud service?</summary>
+        <p>No. Everything is composed and encoded on the box and sent straight to YouTube Live over RTMPS. There is no Stephania account and no relay server.</p>
+      </details>
+      <details>
+        <summary>Where do I get Stephania Connect?</summary>
+        <p>It is not in the app stores yet. Build it from <code>apps/mobile</code> in the repository; TestFlight distribution is planned.</p>
+      </details>
+      <details>
+        <summary>How do I update it?</summary>
+        <p>Updates are signed bundles installed to the other system slot. If the new system does not come up healthy, the box rolls back to the last good one by itself.</p>
+      </details>
+      <details>
+        <summary>I lost the phone that owns it. Now what?</summary>
+        <p>Put an empty file named <code>factory-reset</code> on the card's small FAT partition and boot. Ownership, accounts, credentials and keys are wiped, and the next phone can set it up.</p>
+      </details>
+      <details>
+        <summary>Is it free?</summary>
+        <p>Yes. Stephania's own code is MIT-licensed; the licences of everything else it ships are listed in the repository.</p>
+      </details>
+    </div>
+  </section>
+
+  <section class="band stage-band final">
+    <div class="wrap final-row">
+      <h2>Your next talk, live.</h2>
+      <p class="sub">Download the image, copy it to a card, and tap Set up.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/ryosk7/Stephania/releases" data-download>Download for Raspberry Pi 5</a>
+        <a class="btn ghost" href="https://github.com/ryosk7/Stephania">Star on GitHub</a>
       </div>
     </div>
   </section>
