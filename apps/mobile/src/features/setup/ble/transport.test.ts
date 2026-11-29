@@ -4,7 +4,7 @@
 // the RPC characteristic, fragmented under the request's message id. It can
 // also lose or duplicate indications to exercise recovery.
 import {spawn, type ChildProcess} from 'node:child_process';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {connect, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -84,8 +84,7 @@ describe.skipIf(!bin)('BlePlxTransport against Rust device core', () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'stephania-app-'));
     child = spawn(bin!, [], {env: {...process.env, STEPHANIA_PROVISION_SOCKET: join(dir, 'p.sock'), STEPHANIA_CREDENTIALS_DIR: dir, STEPHANIA_NETWORK_BACKEND: 'virtual'}, stdio: 'ignore'});
-    for (let i = 0; i < 100 && !existsSync(join(dir, 'p.sock')); i++) await new Promise(r => setTimeout(r, 30));
-    sock = await new Promise<Socket>((ok, ko) => { const s = connect(join(dir, 'p.sock'), () => ok(s)); s.on('error', ko); });
+    sock = await connectWhenReady(join(dir, 'p.sock'));
   });
   afterAll(() => { sock?.destroy(); child?.kill(); rmSync(dir, {recursive: true, force: true}); });
 
@@ -114,3 +113,18 @@ describe.skipIf(!bin)('BlePlxTransport against Rust device core', () => {
     transport.close();
   });
 });
+
+/**
+ * The socket file appears at bind(), before the service listens, so its
+ * existence is not enough: retry ENOENT/ECONNREFUSED until it accepts (≤ 3 s).
+ */
+async function connectWhenReady(path: string): Promise<Socket> {
+  for (let i = 0; ; i++) {
+    try {
+      return await new Promise<Socket>((resolve, reject) => { const s = connect(path, () => resolve(s)); s.on('error', reject); });
+    } catch (e) {
+      if (i >= 100 || !['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+}
