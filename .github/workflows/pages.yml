@@ -34,7 +34,10 @@ jobs:
       - name: Local references resolve
         run: |
           cd site
-          for f in $(grep -oE '(href|src)="[^"#:]+"' index.html | sed -E 's/.*="([^"]+)"/\1/'); do
+          # Every stylesheet and script carries ?v= so a deploy is not hidden by browser caches.
+          grep -q 'href="site.css?v=' index.html && grep -q 'src="download.js?v=' index.html
+          # Strip ?v= cache-busting queries before checking the file exists.
+          for f in $(grep -oE '(href|src|srcset)="[^"#:]+"' index.html | sed -E 's/.*="([^"?]+).*"/\1/'); do
             test -f "$f" || { echo "missing $f"; exit 1; }
           done
           node --check download.js
