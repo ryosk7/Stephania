@@ -4,7 +4,7 @@
 // the key the device stored.
 import {spawn, type ChildProcess} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {connect, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -75,8 +75,7 @@ async function freshDevice() {
   dir = mkdtempSync(join(tmpdir(), 'stephania-flow-'));
   child = spawn(bin!, [], {env: {...process.env, STEPHANIA_PROVISION_SOCKET: join(dir, 'p.sock'), STEPHANIA_CREDENTIALS_DIR: dir,
     STEPHANIA_NETWORK_BACKEND: 'virtual', STEPHANIA_PKI_DIR: join(dir, 'pki'), STEPHANIA_MANAGEMENT_TOKENS: join(dir, 'tokens.json'), STEPHANIA_LED: 'none'}, stdio: 'ignore'});
-  for (let i = 0; i < 100 && !existsSync(join(dir, 'p.sock')); i++) await new Promise(r => setTimeout(r, 30));
-  link.sock = await new Promise<Socket>((resolve, reject) => { const s = connect(join(dir, 'p.sock'), () => resolve(s)); s.on('error', reject); });
+  link.sock = await connectWhenReady(join(dir, 'p.sock'));
   link.lose = 0; link.requests = [];
 }
 afterEach(() => {
@@ -144,3 +143,18 @@ describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
     expect(await state.loadPendingOwnerKey('dev-2')).toBeNull();
   });
 });
+
+/**
+ * The socket file appears at bind(), before the service listens, so its
+ * existence is not enough: retry ENOENT/ECONNREFUSED until it accepts (≤ 3 s).
+ */
+async function connectWhenReady(path: string): Promise<Socket> {
+  for (let i = 0; ; i++) {
+    try {
+      return await new Promise<Socket>((resolve, reject) => { const s = connect(path, () => resolve(s)); s.on('error', reject); });
+    } catch (e) {
+      if (i >= 100 || !['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+}

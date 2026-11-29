@@ -90,8 +90,7 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
     child = spawn(bin!, [], {env: {...process.env, STEPHANIA_PROVISION_SOCKET: join(dir, 'p.sock'), STEPHANIA_CREDENTIALS_DIR: dir,
       STEPHANIA_NETWORK_BACKEND: 'virtual', STEPHANIA_PKI_DIR: join(dir, 'pki'), STEPHANIA_LED: join(dir, 'led'),
       STEPHANIA_MANAGEMENT_TOKENS: join(dir, 'tokens.json'), STEPHANIA_MAINT_SOCKET: maintSocket}, stdio: 'ignore'});
-    for (let i = 0; i < 100 && !existsSync(join(dir, 'p.sock')); i++) await new Promise(r => setTimeout(r, 30));
-    sock = await new Promise<Socket>((resolve, reject) => { const s = connect(join(dir, 'p.sock'), () => resolve(s)); s.on('error', reject); });
+    sock = await connectWhenReady(join(dir, 'p.sock'));
   });
   afterAll(() => { sock?.destroy(); child?.kill(); maint?.kill(); rmSync(dir, {recursive: true, force: true}); });
 
@@ -178,8 +177,7 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
     const c = spawn(bin!, [], {env: {...process.env, STEPHANIA_PROVISION_SOCKET: join(d, 'p.sock'), STEPHANIA_CREDENTIALS_DIR: d,
       STEPHANIA_NETWORK_BACKEND: 'virtual'}, stdio: 'ignore'});
     try {
-      for (let i = 0; i < 100 && !existsSync(join(d, 'p.sock')); i++) await new Promise(r => setTimeout(r, 30));
-      const s2 = await new Promise<Socket>((resolve, reject) => { const s = connect(join(d, 'p.sock'), () => resolve(s)); s.on('error', reject); });
+      const s2 = await connectWhenReady(join(d, 'p.sock'));
       // An attacker pre-caches pairing challenges under every message id.
       const attacker = new SocketTransport(s2, 'EE:00:00:00:00:01');
       for (let id = 0; id < 256; id++) await attacker.request(id, new TextEncoder().encode('{"op":"pairing.challenge"}'));
@@ -220,3 +218,17 @@ describe.skipIf(!bin)('interop with Rust stephania-provision (protocol v3)', () 
   });
 });
 
+/**
+ * The socket file appears at bind(), before the service listens, so its
+ * existence is not enough: retry ENOENT/ECONNREFUSED until it accepts (≤ 3 s).
+ */
+async function connectWhenReady(path: string): Promise<Socket> {
+  for (let i = 0; ; i++) {
+    try {
+      return await new Promise<Socket>((resolve, reject) => { const s = connect(path, () => resolve(s)); s.on('error', reject); });
+    } catch (e) {
+      if (i >= 100 || !['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+}
