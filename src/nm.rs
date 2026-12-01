@@ -11,7 +11,7 @@
 //! contracts/ble-protocol.md open items.
 
 use crate::provisioning::{WifiConfiguration, WifiSecurity};
-use crate::provisioning_gatt::{NetworkBackend, ScanResult};
+use crate::provisioning_gatt::{NetworkBackend, ScanResult, WifiLink};
 use std::path::PathBuf;
 
 pub struct Output {
@@ -145,7 +145,7 @@ impl<R: CommandRunner> NetworkBackend for NetworkManagerBackend<R> {
         // Recreate the profile so security settings always match the request.
         let _ = self.run(&["connection", "delete", &profile]);
         let mut add = vec!["connection", "add", "type", "wifi", "ifname", &iface, "con-name", &profile, "ssid", &ssid,
-            "connection.autoconnect", "yes"];
+            "connection.autoconnect", "yes", "connection.autoconnect-retries", "0"];
         if secured {
             add.extend(["wifi-sec.key-mgmt", key_mgmt]);
         }
@@ -172,9 +172,31 @@ impl<R: CommandRunner> NetworkBackend for NetworkManagerBackend<R> {
         Ok(())
     }
 
+    fn wifi(&mut self) -> WifiLink {
+        let starting = self.run(&["-t", "-f", "STARTUP", "general"]).is_ok_and(|o| o.success && o.stdout.trim() == "starting");
+        let iface = self.interface.clone();
+        match self.run(&["-t", "-f", "DEVICE,STATE", "device"]) {
+            Ok(o) if o.success => parse_wifi(&o.stdout, &iface, starting),
+            _ => WifiLink::Down,
+        }
+    }
+
     fn wired(&mut self) -> bool {
         self.run(&["-t", "-f", "TYPE,STATE", "device"])
             .is_ok_and(|o| o.success && parse_wired(&o.stdout))
+    }
+}
+
+/// `nmcli -t -f DEVICE,STATE device` for the Wi-Fi interface; `starting` is
+/// `nmcli general` STARTUP (see nm_dbus::wifi_link).
+pub fn parse_wifi(stdout: &str, interface: &str, starting: bool) -> WifiLink {
+    let state = stdout.lines().find_map(|l| l.split_once(':').filter(|(d, _)| *d == interface).map(|(_, s)| s)).unwrap_or("");
+    if state == "connected" {
+        WifiLink::Up
+    } else if state.starts_with("connecting") || starting {
+        WifiLink::Connecting
+    } else {
+        WifiLink::Down
     }
 }
 
@@ -287,5 +309,15 @@ mod tests {
         assert!(!parse_wired("wifi:connected\nethernet:unavailable\n"));
         assert!(!parse_wired("ethernet:connecting (getting IP configuration)\n"));
         assert!(!parse_wired(""));
+    }
+
+    #[test]
+    fn wifi_state_from_nmcli() {
+        let out = "eth0:unavailable\nwlan0:connected\nlo:connected (externally)\n";
+        assert_eq!(parse_wifi(out, "wlan0", false), WifiLink::Up);
+        assert_eq!(parse_wifi("wlan0:connecting (getting IP configuration)\n", "wlan0", false), WifiLink::Connecting);
+        assert_eq!(parse_wifi("wlan0:disconnected\n", "wlan0", false), WifiLink::Down);
+        assert_eq!(parse_wifi("wlan0:disconnected\n", "wlan0", true), WifiLink::Connecting, "NetworkManager still starting");
+        assert_eq!(parse_wifi("wlan1:connected\n", "wlan0", false), WifiLink::Down, "another interface");
     }
 }

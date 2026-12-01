@@ -61,16 +61,40 @@ mod unix {
         std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| default.into())
     }
 
-    /// Deterministic network for the virtual lab only.
+    /// Deterministic network for the virtual lab only. The Wi-Fi is up once
+    /// joined, or from the start like a device rebooting with a saved
+    /// profile: `STEPHANIA_VIRTUAL_WIFI=up`, or `rejoining:<ms>` (connecting
+    /// for that long after start, then up).
     #[cfg(feature = "ci-virtual")]
-    struct VirtualNetwork;
+    struct VirtualNetwork { joined: bool, up_at: Option<Instant> }
+    #[cfg(feature = "ci-virtual")]
+    impl VirtualNetwork {
+        fn from_env() -> Self {
+            let spec = std::env::var("STEPHANIA_VIRTUAL_WIFI").unwrap_or_default();
+            let up_at = match spec.split_once(':') {
+                Some(("rejoining", ms)) => ms.parse().ok().map(|ms| Instant::now() + std::time::Duration::from_millis(ms)),
+                _ if spec == "up" => Some(Instant::now()),
+                _ => None,
+            };
+            Self { joined: false, up_at }
+        }
+    }
     #[cfg(feature = "ci-virtual")]
     impl NetworkBackend for VirtualNetwork {
         fn scan(&mut self) -> Result<Vec<ScanResult>, String> {
             Ok(vec![ScanResult { ssid: "virtual-lab".into(), rssi: -40, security: "wpa-psk".into() }])
         }
         fn connect(&mut self, config: &stephania::provisioning::WifiConfiguration) -> Result<(), String> {
-            if config.ssid == b"virtual-lab" { Ok(()) } else { Err("not found".into()) }
+            if config.ssid == b"virtual-lab" { self.joined = true; Ok(()) } else { Err("not found".into()) }
+        }
+        fn wifi(&mut self) -> stephania::provisioning_gatt::WifiLink {
+            use stephania::provisioning_gatt::WifiLink;
+            match self.up_at {
+                _ if self.joined => WifiLink::Up,
+                Some(at) if Instant::now() >= at => WifiLink::Up,
+                Some(_) => WifiLink::Connecting,
+                None => WifiLink::Down,
+            }
         }
         fn wired(&mut self) -> bool {
             std::env::var("STEPHANIA_VIRTUAL_WIRED").is_ok_and(|v| v == "1")
@@ -134,7 +158,7 @@ mod unix {
                     .with_address_wait(Box::new(stephania::pki::interface_addresses), ENROLL_ADDRESS_WAIT))
             }
             #[cfg(feature = "ci-virtual")]
-            "virtual" => serve(&socket, &policy, RpcService::new(ownership, VirtualNetwork, store).with_management(management).with_indicator(indicator())),
+            "virtual" => serve(&socket, &policy, RpcService::new(ownership, VirtualNetwork::from_env(), store).with_management(management).with_indicator(indicator())),
             other => Err(format!("unsupported STEPHANIA_NETWORK_BACKEND: {other}")),
         }
     }

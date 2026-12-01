@@ -21,7 +21,7 @@
 //! logged; errors are reduced to fixed strings.
 
 use crate::provisioning::{hex, WifiConfiguration, WifiSecurity};
-use crate::provisioning_gatt::{NetworkBackend, ScanResult};
+use crate::provisioning_gatt::{NetworkBackend, ScanResult, WifiLink};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use zbus::blocking::{proxy::Builder, Connection, Proxy};
@@ -44,6 +44,18 @@ const DEVICE_STATE_DISCONNECTED: u32 = 30;
 /// reported as "no networks".
 pub fn wifi_can_scan(state: u32) -> bool {
     state >= DEVICE_STATE_DISCONNECTED
+}
+
+/// The Wi-Fi link from the device's NMDeviceState and NetworkManager's
+/// `Startup` (true until it has tried the saved profiles once after boot,
+/// so a profile that will rejoin is not reported as down meanwhile).
+pub fn wifi_link(device_state: u32, nm_starting: bool) -> WifiLink {
+    match device_state {
+        100 => WifiLink::Up,                // ACTIVATED
+        40..=90 => WifiLink::Connecting,    // PREPARE … SECONDARIES
+        _ if nm_starting => WifiLink::Connecting,
+        _ => WifiLink::Down,
+    }
 }
 
 // NM80211ApFlags / NM80211ApSecurityFlags
@@ -119,6 +131,10 @@ pub fn connection_settings<'a>(config: &'a WifiConfiguration, interface: &'a str
         ("type", Value::from("802-11-wireless")),
         ("interface-name", Value::from(interface)),
         ("autoconnect", Value::from(true)),
+        // Keep trying when the access point is away (venue Wi-Fi switched on
+        // after the device): NetworkManager's default gives up after 4
+        // attempts and blocks the profile for 5 minutes.
+        ("autoconnect-retries", Value::from(0i32)),
     ]));
     s.insert("802-11-wireless", HashMap::from([
         ("ssid", Value::from(config.ssid.clone())),
@@ -290,6 +306,15 @@ impl NetworkBackend for NetworkManagerDbus {
             Err(e) => { self.delete(&added); Err(e) }
         }
     }
+    fn wifi(&mut self) -> WifiLink {
+        let Ok(device) = self.device() else { return WifiLink::Down };
+        let state = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device")
+            .and_then(|d| d.get_property::<u32>("State").map_err(|_| "device state unavailable".into()))
+            .unwrap_or(0);
+        let starting = proxy(&self.conn, NM_PATH, NM).is_ok_and(|nm| nm.get_property::<bool>("Startup").unwrap_or(false));
+        wifi_link(state, starting)
+    }
+
     fn wired(&mut self) -> bool {
         const DEVICE_TYPE_ETHERNET: u32 = 1;
         const DEVICE_STATE_ACTIVATED: u32 = 100;
@@ -305,6 +330,16 @@ impl NetworkBackend for NetworkManagerDbus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_link_follows_networkmanager() {
+        assert_eq!(wifi_link(100, false), WifiLink::Up);
+        for s in [40, 50, 60, 70, 80, 90] { assert_eq!(wifi_link(s, false), WifiLink::Connecting, "{s}"); }
+        for s in [0, 10, 20, 30, 110, 120] { assert_eq!(wifi_link(s, false), WifiLink::Down, "{s}"); }
+        // Right after boot, before NetworkManager tried the saved profile.
+        assert_eq!(wifi_link(30, true), WifiLink::Connecting);
+        assert_eq!(wifi_link(100, true), WifiLink::Up);
+    }
 
     #[test]
     fn scan_needs_a_usable_device() {
@@ -339,6 +374,7 @@ mod tests {
         assert_eq!(s["connection"]["id"], Value::from("stephania-4c542048616c6c"));
         assert_eq!(s["802-11-wireless-security"]["key-mgmt"], Value::from("wpa-psk"));
         assert_eq!(s["connection"]["autoconnect"], Value::from(true));
+        assert_eq!(s["connection"]["autoconnect-retries"], Value::from(0i32), "never stops rejoining");
         assert_eq!(s["802-11-wireless"]["ssid"], Value::from(b"LT Hall".to_vec()));
         assert_eq!(s["802-11-wireless-security"]["psk"], Value::from("correct horse"));
         assert!(!s["802-11-wireless-security"].contains_key("psk-flags"), "default 0 = stored by NM");

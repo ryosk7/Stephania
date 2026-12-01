@@ -60,10 +60,27 @@ pub struct ScanResult {
     pub security: String,
 }
 
+/// The Wi-Fi interface as NetworkManager sees it right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WifiLink {
+    #[default]
+    Down,
+    /// Joining, or NetworkManager is still starting up and has not yet
+    /// tried the saved profiles (the first seconds after boot).
+    Connecting,
+    Up,
+}
+
+/// NetworkManager, not this service, owns the network: a saved profile
+/// rejoins by itself after a reboot, a service restart or an access-point
+/// outage. The service therefore reads the state on every status request
+/// instead of remembering what it last did.
 pub trait NetworkBackend {
     fn scan(&mut self) -> Result<Vec<ScanResult>, String>;
     /// Join the network. Implementations must not log the PSK.
     fn connect(&mut self, config: &WifiConfiguration) -> Result<(), String>;
+    /// Current state of the Wi-Fi interface.
+    fn wifi(&mut self) -> WifiLink { WifiLink::Down }
     /// Whether a wired (Ethernet) connection is up, so setup can skip Wi-Fi.
     fn wired(&mut self) -> bool { false }
 }
@@ -173,7 +190,8 @@ pub struct RpcService<N: NetworkBackend, S: OwnershipStore> {
     store: S,
     peers: HashMap<String, Peer>,
     replay: Vec<Replay>,
-    network_state: NetworkState,
+    /// Result of the last join requested over Bluetooth, until the Wi-Fi is
+    /// up again (by any means).
     network_error: Option<&'static str>,
     /// SSIDs that the last scan saw with any security, so an open network
     /// with the same name (an evil twin) is not joined (`weaker_security`).
@@ -263,7 +281,6 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
             ownership, network, store,
             peers: HashMap::new(),
             replay: Vec::new(),
-            network_state: NetworkState::Disconnected,
             network_error: None,
             secured_ssids: Vec::new(),
             model: "stephania-pi5".into(),
@@ -316,7 +333,17 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
     }
 
     pub fn ownership(&self) -> &Ownership { self.ownership.state() }
-    pub fn network_state(&self) -> NetworkState { self.network_state }
+    /// The protocol's network state, read from the backend now: CONNECTED
+    /// and CONNECTING are what NetworkManager is doing, FAILED means the last
+    /// join over Bluetooth failed and the Wi-Fi has not come up since.
+    pub fn network_state(&mut self) -> NetworkState {
+        match self.network.wifi() {
+            WifiLink::Up => { self.network_error = None; NetworkState::Connected }
+            WifiLink::Connecting => NetworkState::Connecting,
+            WifiLink::Down if self.network_error.is_some() => NetworkState::Failed,
+            WifiLink::Down => NetworkState::Disconnected,
+        }
+    }
     pub fn network(&self) -> &N { &self.network }
 
     /// Forget a peer's partial transfer (call on disconnect).
@@ -399,7 +426,7 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
                 exact(&req, &["op"])?;
                 Ok((json!({
                     "model": self.model, "firmware": self.firmware, "protocol": PROTOCOL_VERSION,
-                    "ownership": self.ownership.reported_state(), "network": network_name(self.network_state),
+                    "ownership": self.ownership.reported_state(), "network": network_name(self.network_state()),
                 }), false))
             }
             "pairing.challenge" => {
@@ -466,10 +493,11 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
             }
             "network.status" => {
                 exact(&req, &["op"])?;
+                let state = network_name(self.network_state());
                 let wired = self.network.wired();
                 Ok((match self.network_error {
-                    Some(error) => json!({"state": network_name(self.network_state), "wired": wired, "last_error": error}),
-                    None => json!({"state": network_name(self.network_state), "wired": wired}),
+                    Some(error) => json!({"state": state, "wired": wired, "last_error": error}),
+                    None => json!({"state": state, "wired": wired}),
                 }, false))
             }
             // Unauthenticated hint only; URLs and the CA pin are delivered
@@ -521,12 +549,7 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
     }
 
     fn wifi_scan(&mut self) -> Value {
-        let previous = self.network_state;
-        self.network_state = NetworkState::Scanning;
-        let result = self.network.scan();
-        // A scan does not change connectivity.
-        self.network_state = previous;
-        match result {
+        match self.network.scan() {
             Ok(mut list) => {
                 list.retain(|n| !n.ssid.is_empty() && n.ssid.len() <= 32 && !n.ssid.chars().any(char::is_control));
                 // Keep the strongest entry per SSID and security, so an open
@@ -548,15 +571,13 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
         if matches!(config.security, crate::provisioning::WifiSecurity::Open) && self.secured_ssids.iter().any(|s| s.as_bytes() == config.ssid.as_slice()) {
             return Err(RpcError("weaker_security"));
         }
-        self.network_state = NetworkState::Connecting;
-        self.network_error = None;
         // Backend errors are reduced to a fixed code so no credential or
         // NetworkManager detail can leak over BLE.
-        match self.network.connect(&config) {
-            Ok(()) => self.network_state = NetworkState::Connected,
-            Err(_) => { self.network_state = NetworkState::Failed; self.network_error = Some("join_failed"); }
-        }
-        Ok(json!({"state": network_name(self.network_state)}))
+        let state = match self.network.connect(&config) {
+            Ok(()) => { self.network_error = None; NetworkState::Connected }
+            Err(_) => { self.network_error = Some("join_failed"); NetworkState::Failed }
+        };
+        Ok(json!({"state": network_name(state)}))
     }
 
     /// In-process equivalent of the boot-time factory reset
@@ -572,7 +593,6 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
             m.tokens.clear().map_err(|_| RpcError("storage_failed"))?;
         }
         self.store.save(self.ownership.state()).map_err(|_| RpcError("storage_failed"))?;
-        self.network_state = NetworkState::Disconnected;
         self.network_error = None;
         self.replay.clear();
         self.peers.clear();
@@ -591,13 +611,14 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeNetwork { joined: Vec<WifiConfiguration>, fail_join: bool, networks: Vec<ScanResult>, wired: bool }
+    struct FakeNetwork { joined: Vec<WifiConfiguration>, fail_join: bool, networks: Vec<ScanResult>, wired: bool, wifi: WifiLink }
     impl NetworkBackend for FakeNetwork {
         fn scan(&mut self) -> Result<Vec<ScanResult>, String> { Ok(self.networks.clone()) }
         fn connect(&mut self, config: &WifiConfiguration) -> Result<(), String> {
             self.joined.push(config.clone());
-            if self.fail_join { Err("Secrets were required: psk=hunter22".into()) } else { Ok(()) }
+            if self.fail_join { Err("Secrets were required: psk=hunter22".into()) } else { self.wifi = WifiLink::Up; Ok(()) }
         }
+        fn wifi(&mut self) -> WifiLink { self.wifi }
         fn wired(&mut self) -> bool { self.wired }
     }
 
@@ -812,6 +833,30 @@ mod tests {
         assert_eq!(status, json!({"state":"FAILED","wired":false,"last_error":"join_failed"}));
         assert!(!status.to_string().contains("hunter22"));
         assert!(matches!(s.ownership(), Ownership::Claimed { .. }));
+        // NetworkManager rejoins a saved network later by itself: the
+        // failure is history then.
+        s.network.wifi = WifiLink::Up;
+        assert_eq!(p.send(&mut s, json!({"op":"network.status"}), now), json!({"state":"CONNECTED","wired":false}));
+        s.network.wifi = WifiLink::Down;
+        assert_eq!(p.send(&mut s, json!({"op":"network.status"}), now)["state"], "DISCONNECTED");
+    }
+
+    #[test]
+    fn status_is_what_networkmanager_reports_after_a_restart() {
+        // A fresh service (after a reboot or a restart) has joined nothing
+        // over Bluetooth, but the saved Wi-Fi is rejoining, then up.
+        let now = Instant::now();
+        let mut s = svc(FakeNetwork { wifi: WifiLink::Connecting, ..Default::default() });
+        let mut p = Phone::new("p");
+        assert_eq!(p.send(&mut s, json!({"op":"network.status"}), now), json!({"state":"CONNECTING","wired":false}));
+        assert_eq!(p.send(&mut s, json!({"op":"device.info"}), now)["network"], "CONNECTING");
+        s.network.wifi = WifiLink::Up;
+        assert_eq!(p.send(&mut s, json!({"op":"network.status"}), now), json!({"state":"CONNECTED","wired":false}));
+        assert_eq!(p.send(&mut s, json!({"op":"device.info"}), now)["network"], "CONNECTED");
+        // The access point goes away: down, not a stale CONNECTED.
+        s.network.wifi = WifiLink::Down;
+        assert_eq!(p.send(&mut s, json!({"op":"network.status"}), now)["state"], "DISCONNECTED");
+        assert!(s.network.joined.is_empty(), "nothing was joined over Bluetooth");
     }
 
     #[test]

@@ -48,7 +48,9 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
   async function setUp(d: NearbyDevice, replaceOwnerKey = false) {
     setPhase({kind: 'busy', label: `Setting up ${d.name}`});
     try {
-      const {online, confirm} = await openDevice(d.id, d.name, {replaceOwnerKey});
+      const {online, confirm} = await openDevice(d.id, d.name, {
+        replaceOwnerKey, onRejoining: () => setPhase({kind: 'busy', label: `${d.name} is reconnecting to its Wi-Fi`}),
+      });
       if (confirm) { setPhase({kind: 'blinks', device: d, online}); return; }
       await proceed(online);
     } catch (e) {
