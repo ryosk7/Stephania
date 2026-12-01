@@ -145,6 +145,13 @@ builds are not checked for determinism. Pin a snapshot mirror
   checks that each slot's command line names its own slot. Devices on
   v0.2.0 cannot update themselves to a fixed release; install v0.2.1 or
   later from the release ZIP with the RAM installer (docs/INSTALL.md).
+- **v0.2.5 and earlier:** after a reboot the device rejoined its saved
+  Wi-Fi, but reported it over Bluetooth as `DISCONNECTED`, so setup in
+  Connect asked for the Wi-Fi again as if it had been forgotten. From
+  v0.2.6 the reported state is NetworkManager's, and Connect waits while
+  the device is still rejoining. Profiles saved by v0.2.5 keep
+  NetworkManager's default of giving up after 4 attempts (for 5 minutes)
+  until the Wi-Fi is joined once more.
 - **v0.2.4 and earlier:** NetworkManager kept Wi-Fi profiles in the tmpfs
   overlay, so the device forgot the Wi-Fi joined over BLE at every reboot
   and came up offline. A wired LAN connection still worked. From v0.2.5
