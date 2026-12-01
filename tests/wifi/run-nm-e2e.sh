@@ -7,7 +7,9 @@
 # Checks: scan lists the open twin separately and the device refuses to join
 # it, a WPA3-only network is joined with key-mgmt sae, wrong-PSK failure
 # leaves no profile, success stores the PSK system-owned, and
-# NetworkManager reconnects on its own after a restart.
+# NetworkManager reconnects on its own after a restart, the profile never
+# stops retrying, and a freshly started stephania-provision (as after a
+# reboot) reports the rejoined Wi-Fi as CONNECTED, not DISCONNECTED.
 # Requires root on a disposable VM. Usage: tests/wifi/run-nm-e2e.sh <target-dir>
 set -Eeuo pipefail
 target=${1:?target dir with stephania-provision}
@@ -81,9 +83,13 @@ for ap in "" -twin -sae; do
   grep -q "AP-ENABLED" "$logs/hostapd$ap.log" || { cat "$logs/hostapd$ap.log"; exit 1; }
 done
 
-sudo env STEPHANIA_PROVISION_SOCKET="$work/p.sock" STEPHANIA_CREDENTIALS_DIR="$work" \
-  STEPHANIA_NETWORK_BACKEND=nm STEPHANIA_WIFI_INTERFACE=wlan0 "$target/stephania-provision" >"$logs/provision.log" 2>&1 & pids+=($!)
-for _ in $(seq 50); do sudo test -S "$work/p.sock" && break; sleep 0.1; done
+start_provision() {
+  sudo env STEPHANIA_PROVISION_SOCKET="$work/p.sock" STEPHANIA_CREDENTIALS_DIR="$work" \
+    STEPHANIA_NETWORK_BACKEND=nm STEPHANIA_WIFI_INTERFACE=wlan0 "$target/stephania-provision" >>"$logs/provision.log" 2>&1 & provision_pid=$!
+  pids+=("$provision_pid")
+  for _ in $(seq 50); do sudo test -S "$work/p.sock" && break; sleep 0.1; done
+}
+start_provision
 
 fail() { echo "FAIL $1"; cat "$logs/provision.log"; tail -40 "$logs/hostapd.log"; sudo journalctl -u NetworkManager --no-pager | tail -60; exit 1; }
 sudo timeout 240 python3 "$here/socket_client.py" "$work/p.sock" "$ssid" "$psk" "$sae_ssid" "$sae_psk" || fail "socket client"
@@ -112,4 +118,18 @@ sudo systemctl restart NetworkManager
 for _ in $(seq 120); do nmcli -t -f DEVICE,STATE dev | grep -q '^wlan0:connected$' && break; sleep 0.5; done
 nmcli -t -f DEVICE,STATE dev | grep -q '^wlan0:connected$' || fail "no automatic reconnection after NetworkManager restart"
 echo "PASS reconnected automatically after NetworkManager restart (PSK persisted)"
+[ "$(nmcli -g connection.autoconnect-retries connection show "$profile")" = 0 ] || fail "the profile gives up rejoining (autoconnect-retries)"
+echo "PASS the profile never stops rejoining (autoconnect-retries 0)"
+
+# A reboot: a new stephania-provision that joined nothing itself must report
+# the Wi-Fi NetworkManager rejoined, or Connect asks for it again.
+sudo kill "$provision_pid"; wait "$provision_pid" 2>/dev/null || true
+sudo rm -f "$work/p.sock"
+start_provision
+status=""
+for _ in $(seq 50); do status=$(sudo python3 "$here/status_client.py" "$work/p.sock") && break; sleep 0.2; done
+echo "network.status after a service restart: $status"
+[ "$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')" = CONNECTED ] \
+  || fail "a restarted service does not report the rejoined Wi-Fi"
+echo "PASS a restarted service reports the rejoined Wi-Fi as CONNECTED"
 echo "NetworkManager end-to-end: passed"

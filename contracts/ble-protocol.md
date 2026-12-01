@@ -21,6 +21,7 @@ Version 3 replaced the v2 setup secret (a QR code made on a web page and copied 
 - **No pairing or bonding:** the protocol never requires BLE pairing or bonding. Authentication (HMAC with the owner key) and confidentiality (ChaCha20-Poly1305 sealing of Wi-Fi credentials) are at the application layer. BLE link encryption is off by default (`STEPHANIA_BLE_REQUIRE_ENCRYPTION=1` enables it).
 - **Ownership sticks:** a claimed device cannot be re-claimed over BLE; factory reset requires physical confirmation and is not reachable over BLE or the provisioning socket. A corrupt ownership file becomes `RECOVERY_REQUIRED`, never `UNCLAIMED`.
 - **Two independent state machines:** ownership (`UNCLAIMED / PAIRING / CLAIMED / RECOVERY_REQUIRED`) and network (`DISCONNECTED / SCANNING / CONNECTING / CONNECTED / FAILED`). A Wi-Fi failure never changes ownership.
+- **Network state is NetworkManager's:** the device reads it on every request instead of remembering its last join. A saved Wi-Fi rejoins by itself after a reboot, a service restart or an access-point outage, and is reported as it is: `CONNECTING` while NetworkManager is activating the Wi-Fi or still starting up after boot, `CONNECTED` while it is up, otherwise `DISCONNECTED`, or `FAILED` when the last `wifi.configure` failed and the Wi-Fi has not come up since (that clears `last_error`). `SCANNING` is reserved and not reported. Saved profiles never stop retrying (`autoconnect-retries=0`), so a venue access point switched on after the device is still joined.
 - **Wired first:** `network.status` reports `wired`. With an Ethernet cable connected the app skips Wi-Fi setup.
 
 ## GATT layout (fixed for v3)
@@ -64,7 +65,7 @@ A request is a UTF-8 JSON object with `op`; unknown keys are rejected. A failed 
 | `operation.challenge` | — | `{nonce}` (single use, 120 s; see below) | no |
 | `wifi.scan` | `proof` (payload `""`) | `{networks:[{ssid,rssi,security}]}`: up to 40, strongest per SSID and security (an open and a secured network with the same name are both listed), `scan_error` on failure | yes |
 | `wifi.configure` | `sealed, proof` (payload = `sealed`) | `{state:"CONNECTED"\|"FAILED"}`; `weaker_security` for `open` when the last scan saw the SSID with security | yes |
-| `network.status` | — | `{state, wired, last_error?}`; `wired` is true while Ethernet is connected | no |
+| `network.status` | — | `{state, wired, last_error?}`; `wired` is true while Ethernet is connected. Setup waits (up to 45 s) while `state` is `CONNECTING` instead of asking for the Wi-Fi again | no |
 | `management.endpoint` | — | `{available}`: whether LAN TLS is set up (unauthenticated hint; carries no URL or pin) | no |
 | `management.enroll` | `proof` (payload `""`) | `{sealed}`; plaintext `{token, token_id, urls, ca_sha256, pc_ca_sha256?, otp_secret?}`; `management_unavailable` until the device PKI has published an endpoint; may take up to 8 s while a new address is being certified (docs/AUTH.md) | yes |
 | `management.urls` | `proof` (payload `""`) | `{sealed}`; plaintext `{urls, ca_sha256, pc_ca_sha256?}`, sealed like `management.enroll` (operation `"management.urls"`); issues no token and rotates no secret; the phone keeps its pins and only replaces its URLs; `management_unavailable` without a published endpoint; may wait like `management.enroll` | yes |

@@ -73,10 +73,11 @@ const {answerBlinks, blinkAgain, finishSetup, openAsOwner, openDevice} = await i
 const state = await import('./state');
 
 let dir = '', child: ChildProcess | undefined;
-async function freshDevice() {
+/** `wifi`: STEPHANIA_VIRTUAL_WIFI, a saved Wi-Fi the device rejoins by itself ("up", "rejoining:<ms>"). */
+async function freshDevice(wifi = '') {
   dir = mkdtempSync(join(tmpdir(), 'stephania-flow-'));
   child = spawn(bin!, [], {env: {...process.env, STEPHANIA_PROVISION_SOCKET: join(dir, 'p.sock'), STEPHANIA_CREDENTIALS_DIR: dir,
-    STEPHANIA_NETWORK_BACKEND: 'virtual', STEPHANIA_PKI_DIR: join(dir, 'pki'), STEPHANIA_MANAGEMENT_TOKENS: join(dir, 'tokens.json'), STEPHANIA_LED: 'none'}, stdio: 'ignore'});
+    STEPHANIA_NETWORK_BACKEND: 'virtual', STEPHANIA_VIRTUAL_WIFI: wifi, STEPHANIA_PKI_DIR: join(dir, 'pki'), STEPHANIA_MANAGEMENT_TOKENS: join(dir, 'tokens.json'), STEPHANIA_LED: 'none'}, stdio: 'ignore'});
   link.sock = await connectWhenReady(join(dir, 'p.sock'));
   link.lose = 0; link.requests = [];
 }
@@ -143,6 +144,21 @@ describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
     expect(enrolled).toContain('dev-2');
     expect(await state.loadOwnerKey('dev-2')).toEqual(pending);
     expect(await state.loadPendingOwnerKey('dev-2')).toBeNull();
+  });
+
+  it('does not ask for Wi-Fi again when the device rejoins its saved network after a power-on', async () => {
+    // Already up: Wi-Fi setup is skipped.
+    await freshDevice('up');
+    expect(await openDevice('dev-5', 'Stephania-0005')).toEqual({online: true, confirm: true});
+    link.sock?.destroy(); child?.kill(); state.setActive(undefined);
+    // Still rejoining when the phone connects: setup waits instead.
+    await freshDevice('rejoining:2500');
+    const told: string[] = [];
+    const started = Date.now();
+    expect(await openDevice('dev-6', 'Stephania-0006', {onRejoining: () => told.push('rejoining')})).toEqual({online: true, confirm: true});
+    expect(told).toEqual(['rejoining']);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1500);
+    expect(link.requests.filter(r => r === 'network.status').length).toBeGreaterThan(1);
   });
 
   it('reopens an owned device over Bluetooth without the blink code, for Wi-Fi settings', async () => {

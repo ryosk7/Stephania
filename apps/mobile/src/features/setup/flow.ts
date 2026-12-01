@@ -12,9 +12,31 @@ import {activeSession, type ActiveSetup, clearLedCheck, loadLedCheck, loadOwnerK
 export const MAX_WRONG_COUNTS = 3;
 
 /**
+ * How long setup waits while the device reports CONNECTING: right after a
+ * power-on it rejoins its saved Wi-Fi by itself (NetworkManager), which can
+ * take a while when the access point is slow to answer. Asking for the
+ * Wi-Fi again meanwhile would make a remembered network look forgotten.
+ */
+export const REJOIN_WAIT_MS = 45_000;
+const REJOIN_POLL_MS = 1_000;
+
+/** Whether the device is online, waiting while it is still rejoining. */
+async function deviceOnline(session: ProvisioningSession, onRejoining?: () => void): Promise<boolean> {
+  const deadline = Date.now() + REJOIN_WAIT_MS;
+  for (let told = false; ; ) {
+    const status = await session.networkStatus();
+    if (status.wired === true || status.state === 'CONNECTED') return true;
+    if (status.state !== 'CONNECTING' || Date.now() >= deadline) return false;
+    if (!told) { told = true; onRejoining?.(); }
+    await new Promise(r => setTimeout(r, REJOIN_POLL_MS));
+  }
+}
+
+/**
  * Connect, become the owner (or open as the owner), and say whether the
  * device is already online (LAN cable or a Wi-Fi it already joined), in
- * which case Wi-Fi setup is skipped.
+ * which case Wi-Fi setup is skipped. While the device is still rejoining a
+ * saved Wi-Fi this waits (`onRejoining` is called once, for the UI).
  *
  * A device this phone already owns that now reports UNCLAIMED is either the
  * same device after its card was rewritten or another device imitating it
@@ -28,7 +50,7 @@ export const MAX_WRONG_COUNTS = 3;
  * look-alike that relays or imitates it; only the real device's LED shows
  * the code of this phone's claim.
  */
-export async function openDevice(deviceId: string, name: string, {replaceOwnerKey = false} = {}): Promise<{online: boolean; confirm: boolean}> {
+export async function openDevice(deviceId: string, name: string, {replaceOwnerKey = false, onRejoining}: {replaceOwnerKey?: boolean; onRejoining?: () => void} = {}): Promise<{online: boolean; confirm: boolean}> {
   const session = new ProvisioningSession(await connectTransport(deviceId));
   try {
     const info = await session.deviceInformation();
@@ -56,8 +78,7 @@ export async function openDevice(deviceId: string, name: string, {replaceOwnerKe
       const blinks = check ? (await session.identify(check)).blinks : undefined;
       setActive({deviceId, name, session, pendingKey: pending ?? undefined, blinks, ledCheck: check ?? undefined, identityConfirmed: !check});
     }
-    const status = await session.networkStatus();
-    return {online: status.wired === true || status.state === 'CONNECTED', confirm: activeSession()?.identityConfirmed !== true};
+    return {online: await deviceOnline(session, onRejoining), confirm: activeSession()?.identityConfirmed !== true};
   } catch (e) {
     await disconnect(deviceId);
     throw e;
