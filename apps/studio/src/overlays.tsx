@@ -47,7 +47,7 @@ export function AssetLibrary({api, canEdit, v2, onAdd, onMessage}: {
   const urls = useAssetUrls(api, assets.map(a => a.id));
   async function run(f: () => Promise<void>) { try { await f(); } catch (e) { onMessage(String(e)); } }
   const load = async () => setAssets(await api.assets());
-  useEffect(() => { void run(load); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void run(load); }, []);
   return (
     <section aria-label="assets" className="assets">
       <h3>Image assets</h3>
@@ -81,7 +81,7 @@ export function TemplatePanel({api, canEdit, v2, onAdd, onMessage}: {
   const [dev, setDev] = useState({id: '', name: '', svg: '', vars: '[]'});
   async function run(f: () => Promise<void>) { try { await f(); } catch (e) { onMessage(String(e)); } }
   const load = async () => setCustom((await api.templates()).map(toDef));
-  useEffect(() => { void run(load); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void run(load); }, []);
   if (!canEdit) return null;
 
   return (

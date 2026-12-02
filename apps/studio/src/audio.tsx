@@ -44,7 +44,7 @@ export function AudioPanel({api, levels, onMessage}: {api: Api; levels?: AudioLe
     setInputs(['hdmi', 'mic'].map(id => byId.get(id)).filter((i): i is AudioInput => !!i));
     setState(Object.fromEntries(live.map(i => [i.id, {state: i.state, error: i.error}])));
   }
-  useEffect(() => { load().catch(e => onMessage(String(e))); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load().catch(e => onMessage(String(e))); }, []);
 
   function save(id: string, change: Partial<AudioInput>): Promise<void> {
     pending.current += 1;

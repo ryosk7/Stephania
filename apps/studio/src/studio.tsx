@@ -91,7 +91,7 @@ export function Studio({api, live, canEdit, onMessage}: {api: Api; live: LiveSta
       const first = list.find(s => s.id === 'lt') ?? list[0];
       if (first) await open(first);
     });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   const edit = useCallback((next: Scene, coalesce = false) => { if (canEdit) dispatch({type: 'edit', scene: next, coalesce}); }, [canEdit]);
 

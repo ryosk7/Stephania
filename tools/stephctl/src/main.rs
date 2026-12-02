@@ -581,13 +581,14 @@ impl Scratch {
         let mut random = [0u8; 8];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random).map_err(|_| Fail::general("random source failed"))?;
         let dir = std::env::temp_dir().join(format!("stephctl-{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        #[allow(unused_mut)]
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+        let builder = {
+            let mut b = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b
+        };
+        #[cfg(not(unix))]
+        let builder = std::fs::DirBuilder::new();
         builder.create(&dir).map_err(|e| Fail::general(format!("{}: {e}", dir.display())))?;
         Ok(Self(dir))
     }
