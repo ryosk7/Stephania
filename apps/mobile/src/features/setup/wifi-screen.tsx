@@ -1,9 +1,8 @@
 // The device's Wi-Fi, over Bluetooth, in two places:
 // - Setup, Wi-Fi step (skipped when the device is already online): joining
-//   issues LAN access and opens Control. No password is sent until the
-//   person has confirmed the device by counting its LED blinks in the setup
-//   sheet (contracts/ble-protocol.md, "Device identity"): Bluetooth alone
-//   cannot prove that the device answering is the one in front of them.
+//   issues LAN access and opens Control. The password is sealed under the
+//   owner key from the claim of the device the person picked
+//   (contracts/ble-protocol.md, "Device identity").
 // - Wi-Fi settings of a device this phone owns (WifiSettingsScreen): works
 //   while the device is offline. The owner key proves the device (only the
 //   real one can use it), and after the join the phone asks it for its new
@@ -27,17 +26,17 @@ import {activeSession, setActive, type ActiveSetup} from './state';
 
 const bars = (rssi: number): 'signal0' | 'signal1' | 'signal2' | 'signal3' => (rssi > -60 ? 'signal3' : rssi > -72 ? 'signal2' : rssi > -82 ? 'signal1' : 'signal0');
 
-/** Setup route: the session the setup sheet opened, once the blink code is confirmed. */
+/** Setup route: the session the setup sheet opened. */
 export function WifiScreen() {
   const active = activeSession();
-  if (!active || !active.identityConfirmed) {
+  if (!active) {
     return <Screen header={<TopBar onBack={() => router.back()} />}>
       <StatusView icon="bluetooth" tone="warning" title="Not connected" body="Open Stephania Connect next to the device to set it up.">
         <PrimaryButton title="Home" icon="bluetooth" onPress={() => router.replace('/')} />
       </StatusView>
     </Screen>;
   }
-  return <WifiPicker active={active} note="This phone is the owner, confirmed by the blink code" lanHint
+  return <WifiPicker active={active} note="This phone is the owner" lanHint
     onJoined={async setBusy => {
       setBusy('Setting up secure access');
       const id = await finishSetup();

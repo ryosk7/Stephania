@@ -1,10 +1,10 @@
 // The setup flow's owner-key handling against the real Rust device core:
-// a key this phone already holds is never replaced just because a device
-// reports UNCLAIMED, and a claim whose answer is lost leaves the phone with
-// the key the device stored.
+// one tap claims and enrolls (trust on first contact, no code to compare),
+// a re-flashed device is claimed again in place, and a claim whose answer
+// is lost leaves the phone with the key the device stored.
 import {spawn, type ChildProcess} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {connect, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -69,7 +69,7 @@ vi.mock('./ble/manager', () => ({
   disconnect: async () => {},
 }));
 
-const {answerBlinks, blinkAgain, finishSetup, openAsOwner, openDevice} = await import('./flow');
+const {finishSetup, openAsOwner, openDevice} = await import('./flow');
 const state = await import('./state');
 
 let dir = '', child: ChildProcess | undefined;
@@ -87,37 +87,27 @@ afterEach(() => {
 });
 
 describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
-  it('does not replace a key this phone holds unless the person says so', async () => {
+  it('claims a device again after its card was rewritten, without asking', async () => {
     await freshDevice();
     const old = new Uint8Array(32).fill(7);
     await state.saveOwnerKey('dev-1', old);
-    await expect(openDevice('dev-1', 'Stephania-0001')).rejects.toMatchObject({code: 'owner_key_exists'});
-    expect(link.requests).not.toContain('pairing.claim');
-    expect(await state.loadOwnerKey('dev-1')).toEqual(old);
-    // Explicit: "I reset it or rewrote its card".
-    expect(await openDevice('dev-1', 'Stephania-0001', {replaceOwnerKey: true})).toMatchObject({confirm: true});
+    expect(await openDevice('dev-1', 'Stephania-0001')).toEqual({online: false});
+    expect(link.requests).toContain('pairing.claim');
     const key = await state.loadOwnerKey('dev-1');
+    expect(key).not.toBeNull();
     expect(key).not.toEqual(old);
     expect(await state.loadPendingOwnerKey('dev-1')).toBeNull();
     expect(await state.activeSession()!.session.scan()).toHaveLength(1);
   });
 
-  it('enrolls nothing until the person counts the blinks the device stored', async () => {
+  it('enrolls right after the claim, with no step for the person', async () => {
     await freshDevice();
-    expect(await openDevice('dev-3', 'Stephania-0003')).toEqual({online: false, confirm: true});
-    const active = state.activeSession()!;
-    // What the device blinks is what the phone expects.
-    const stored = JSON.parse(readFileSync(join(dir, 'ownership.json'), 'utf8')) as {led_blinks: number};
-    expect(active.blinks).toBe(stored.led_blinks);
+    expect(await openDevice('dev-3', 'Stephania-0003')).toEqual({online: false});
+    expect(link.requests).not.toContain('device.identify');
     mkdirSync(join(dir, 'pki'));
     writeFileSync(join(dir, 'pki', 'endpoint.json'), JSON.stringify({host: 'stephania.local', port: 9443, ips: [], urls: [], ca_sha256: 'ab'.repeat(32), not_after_unix: 2e9}));
-    await expect(finishSetup()).rejects.toMatchObject({code: 'identity_unconfirmed'});
-    expect(await answerBlinks(stored.led_blinks === 2 ? 3 : 2)).toBe(false);
-    expect(active.identityConfirmed).toBe(false);
-    expect(await blinkAgain()).toBe(false); // this test device has no LED
-    expect(await answerBlinks(stored.led_blinks)).toBe(true);
-    expect(await state.loadLedCheck('dev-3')).toBeNull();
     expect(await finishSetup()).toBe('dev-3');
+    expect(enrolled).toContain('dev-3');
   });
 
   it('keeps the key of a claim whose answer was lost and promotes it once proved', async () => {
@@ -130,14 +120,10 @@ describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
     expect(await state.loadOwnerKey('dev-2')).toBeNull();
     const pending = await state.loadPendingOwnerKey('dev-2');
     expect(pending).not.toBeNull();
-    // The device kept the claim; the next attempt opens it with that key,
-    // and the device shows the claim's blink code again (device.identify).
+    // The device kept the claim; the next attempt opens it with that key.
     link.lose = 0;
-    expect(await openDevice('dev-2', 'Stephania-0002')).toMatchObject({confirm: true});
+    expect(await openDevice('dev-2', 'Stephania-0002')).toEqual({online: false});
     expect(state.activeSession()!.pendingKey).toEqual(pending);
-    expect(link.requests).toContain('device.identify');
-    const stored = JSON.parse(readFileSync(join(dir, 'ownership.json'), 'utf8')) as {led_blinks: number};
-    expect(await answerBlinks(stored.led_blinks)).toBe(true);
     mkdirSync(join(dir, 'pki'));
     writeFileSync(join(dir, 'pki', 'endpoint.json'), JSON.stringify({host: 'stephania.local', port: 9443, ips: [], urls: [], ca_sha256: 'ab'.repeat(32), not_after_unix: 2e9}));
     expect(await finishSetup()).toBe('dev-2');
@@ -149,33 +135,30 @@ describe.skipIf(!bin)('setup flow owner keys (real device core)', () => {
   it('does not ask for Wi-Fi again when the device rejoins its saved network after a power-on', async () => {
     // Already up: Wi-Fi setup is skipped.
     await freshDevice('up');
-    expect(await openDevice('dev-5', 'Stephania-0005')).toEqual({online: true, confirm: true});
+    expect(await openDevice('dev-5', 'Stephania-0005')).toEqual({online: true});
     link.sock?.destroy(); child?.kill(); state.setActive(undefined);
     // Still rejoining when the phone connects: setup waits instead.
     await freshDevice('rejoining:2500');
     const told: string[] = [];
     const started = Date.now();
-    expect(await openDevice('dev-6', 'Stephania-0006', {onRejoining: () => told.push('rejoining')})).toEqual({online: true, confirm: true});
+    expect(await openDevice('dev-6', 'Stephania-0006', {onRejoining: () => told.push('rejoining')})).toEqual({online: true});
     expect(told).toEqual(['rejoining']);
     expect(Date.now() - started).toBeGreaterThanOrEqual(1500);
     expect(link.requests.filter(r => r === 'network.status').length).toBeGreaterThan(1);
   });
 
-  it('reopens an owned device over Bluetooth without the blink code, for Wi-Fi settings', async () => {
+  it('reopens an owned device over Bluetooth with its owner key, for Wi-Fi settings', async () => {
     await freshDevice();
     await expect(openAsOwner('dev-4', 'Stephania-0004')).rejects.toMatchObject({code: 'not_owner'});
-    // Set up first (claim, count, enroll).
+    // Set up first (claim, enroll).
     await openDevice('dev-4', 'Stephania-0004');
-    const stored = JSON.parse(readFileSync(join(dir, 'ownership.json'), 'utf8')) as {led_blinks: number};
-    expect(await answerBlinks(stored.led_blinks)).toBe(true);
     mkdirSync(join(dir, 'pki'));
     writeFileSync(join(dir, 'pki', 'endpoint.json'), JSON.stringify({host: 'stephania.local', port: 9443, ips: ['10.0.0.7'], urls: [], ca_sha256: 'ab'.repeat(32), not_after_unix: 2e9}));
     expect(await finishSetup()).toBe('dev-4');
     // Later: the owner key alone opens it; it scans, joins, and reports its URLs.
     link.requests = [];
     const active = await openAsOwner('dev-4', 'Stephania-0004');
-    expect(active.identityConfirmed).toBe(true);
-    expect(link.requests).not.toContain('device.identify');
+    expect(link.requests).not.toContain('pairing.claim');
     expect(await active.session.scan()).toHaveLength(1);
     expect(await active.session.configureWifi({ssid: 'virtual-lab', security: 'wpa-psk', psk: 'password1'})).toBe('CONNECTED');
     expect(await active.session.currentUrls()).toEqual({urls: ['https://stephania.local:9443/', 'https://10.0.0.7:9443/'], caSha256: 'ab'.repeat(32)});

@@ -84,10 +84,8 @@ after reboot within 60 s of AP availability.
    `https://<host>.local:9443/`, the name constraint (DNS `<host>.local`,
    all addresses excluded) visible in the certificate viewer, and that
    `https://<address>:9443/` is not trusted.
-   Also verify the claim blink code on the Pi 5's green ACT LED: 2-6
-   blinks after the claim and again on "Blink again", the LED returning to
-   its normal trigger afterwards, and the count matching what Connect
-   expects (Q-BLE).
+   Also verify that setup is one tap: Connect asks no code or count
+   between picking the device and Control or the Wi-Fi list (Q-BLE).
 3. mDNS resolution on iOS, Android, macOS, Windows on the venue network.
 4. Factory reset (empty `factory-reset` file on the SELECTOR partition,
    docs/AUTH.md): previously issued token, Studio account and camera
