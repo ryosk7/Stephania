@@ -326,6 +326,7 @@ fn sign_in(client: &api::Client, device: &Device, o: &Opts) -> Result<Session> {
                     csrf_token: r.body["csrf_token"].as_str().unwrap_or_default().to_string(),
                     expires_at_unix: r.body["expires_at_unix"].as_u64().unwrap_or(0),
                     username: username.clone(),
+                    ..Session::default()
                 };
                 store::save_session(&device.name, &session).map_err(Fail::general)?;
                 if r.body["user"]["role"].as_str() != Some("admin") {
