@@ -145,6 +145,12 @@ builds are not checked for determinism. Pin a snapshot mirror
   checks that each slot's command line names its own slot. Devices on
   v0.2.0 cannot update themselves to a fixed release; install v0.2.1 or
   later from the release ZIP with the RAM installer (docs/INSTALL.md).
+- **v0.2.6 and earlier:** the device could not update itself from the
+  network (only `stephctl cp` + `steph update` in a maintenance window, or
+  re-flashing), and setup in Connect asked to compare an LED blink count.
+  Install v0.2.7 once (re-flash, or `steph update` with its bundle); from
+  then on Connect offers "Update to <version>" and the device downloads
+  and installs it itself (docs/UPDATE.md "Updating from the network").
 - **v0.2.5 and earlier:** after a reboot the device rejoined its saved
   Wi-Fi, but reported it over Bluetooth as `DISCONNECTED`, so setup in
   Connect asked for the Wi-Fi again as if it had been forgotten. From
