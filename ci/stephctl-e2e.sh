@@ -120,6 +120,19 @@ o = mac[19] & 15
 print("%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7fffffff) % 1000000))
 PY
 }
+# A code the device has not used yet: codes are accepted only for steps
+# after the last used one, and earlier tests used the next step ahead.
+fresh_code() {
+  python3 -I - "$w/maint/state.json" <<'PY'
+import hashlib, hmac, json, struct, sys, time
+state = json.load(open(sys.argv[1]))
+secret, last = bytes.fromhex(state["otp_secret"]), state.get("last_code_step") or 0
+while int(time.time()) // 30 < last: time.sleep(0.5)
+mac = hmac.new(secret, struct.pack(">Q", max(last + 1, int(time.time()) // 30 - 1)), hashlib.sha1).digest()
+o = mac[19] & 15
+print("%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7fffffff) % 1000000))
+PY
+}
 window_open() {
   curl -sS --cacert "$w/pki/ca.pem" -H "Authorization: Bearer $bootstrap" "http://127.0.0.1:$loop/api/v1/maintenance" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["open"])'
@@ -199,7 +212,7 @@ rc=0; pc pair "$other" 2>"$w/ctl.err" || rc=$?
 pc pair "$pairing" 2>"$w/ctl.err" || fail "pair: $(cat "$w/ctl.err")"
 pc devices | grep -q "paired" && grep -q "$ca" "$w/paired/devices.toml" && ! grep -q "$ptoken" "$w/paired/devices.toml" \
   && ok "pair pins the CA from the pairing and keeps the token out of devices.toml" || fail "paired devices: $(pc devices)"
-out=$(STEPHCTL_CODE=$(code) pc ssh -- echo paired-ok 2>"$w/ctl.err") || fail "paired ssh: $(cat "$w/ctl.err")"
+out=$(STEPHCTL_CODE=$(fresh_code) pc ssh -- echo paired-ok 2>"$w/ctl.err") || fail "paired ssh: $(cat "$w/ctl.err")"
 [ "$out" = paired-ok ] && grep -q "\"actor\":\"owner\",\"client_addr\":\"$cli\"" "$w/maint.log" \
   && ok "a paired computer opens maintenance with the code, audited as the owner" || fail "paired ssh output: $out"
 sleep 0.5

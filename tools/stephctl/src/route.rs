@@ -22,7 +22,7 @@ pub fn tunnel_in(text: &str) -> Option<String> {
     let iface = text.lines().find_map(|l| l.trim().strip_prefix("interface:").map(|v| v.trim().to_string()))
         .or_else(|| text.split_whitespace().skip_while(|w| *w != "dev").nth(1).map(str::to_string))?;
     let lower = iface.to_ascii_lowercase();
-    ["utun", "tun", "wg", "warp", "ipsec", "ppp", "tailscale", "zt"].iter().any(|p| lower.starts_with(p)).then_some(iface)
+    ["utun", "tun", "wg", "warp", "cloudflare", "ipsec", "ppp", "tailscale", "zt"].iter().any(|p| lower.starts_with(p)).then_some(iface)
 }
 
 /// A sentence for "cannot reach", or empty when no address is tunnelled.
