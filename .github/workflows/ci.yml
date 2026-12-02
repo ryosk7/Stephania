@@ -47,6 +47,8 @@ jobs:
       - name: Test CI measurement and selection contracts
         run: |
           python3 ci/test-ci-contracts.py
+          python3 ci/check-suppressions.py --self-test
+          python3 ci/check-suppressions.py
           python3 ci/test_sbom.py
           python3 ci/plan.py --self-test
           python3 ci/changes.py --self-test

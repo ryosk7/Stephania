@@ -1,0 +1,3 @@
+# path	marker	count	reason (tab-separated; see ci/check-suppressions.py)
+.github/workflows/ci.yml	ci-continue-on-error	1	ci-gate telemetry step (job durations summary); a GitHub API hiccup there must not fail a green build, and the gate decision is a separate step
+src/provisioning.rs	rust-allow	1	#[allow(deprecated)] on the claim-vector test: replaying independent vectors needs ring::test::rand::FixedSliceRandom, which ring marks deprecated and offers no replacement for

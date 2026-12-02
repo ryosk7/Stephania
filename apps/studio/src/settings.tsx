@@ -33,7 +33,7 @@ export function Settings({api, me, onMessage}: {api: Api; me: Me; onMessage: (m:
     });
   }
   const loadOutput = async () => { setOutput(await api.output()); };
-  useEffect(() => { void run(load); void run(loadOutput); void loadTokens(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void run(load); void run(loadOutput); void loadTokens(); }, []);
   function saveOutput() {
     const problem = outputProblem(dest.url, dest.key);
     if (problem) { onMessage(problem); return; }

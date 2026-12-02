@@ -16,7 +16,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/ble"))
-from protocol import Claim, mac  # noqa: E402  (shared claim transcript)
+from protocol import Claim, mac  # shared claim transcript; imported after the sys.path entry above
 
 sock_path, port, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 
