@@ -1,0 +1,37 @@
+[Unit]
+Description=Stephania update from the network (%i)
+# Started by the control plane (stephania-control.polkit.rules); instance
+# "check" looks for a newer release, "install" also installs it
+# (docs/UPDATE.md "Updating from the network").
+Wants=network-online.target
+After=network-online.target time-sync.target
+
+[Service]
+Type=oneshot
+# stephania-maint may already ask RAUC to install (stephania-maint-rauc.dbus.conf)
+# and reboot into a trial (stephania-maint.polkit.rules).
+User=stephania-maint
+Group=stephania-maint
+ExecStart=/usr/local/bin/stephania-update-fetch %i
+# 0755: control reads state.json; the bundle is readable by RAUC (root).
+StateDirectory=stephania/update-fetch
+StateDirectoryMode=0755
+UMask=0022
+# 270 MB over a slow link, then RAUC writes the slot.
+TimeoutStartSec=1h
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+CPUWeight=20
+IOWeight=20
+Nice=10

@@ -10,6 +10,8 @@
 | `stephania-ble.service` | `/etc/systemd/system/stephania-ble.service` — BlueZ GATT adapter; `BindsTo=bluetooth.service`, `Restart=always` |
 | `stephania-ble.dbus.conf` | `/etc/dbus-1/system.d/stephania-ble.conf` — method calls to `org.bluez` only |
 | `stephania-maint-rauc.dbus.conf` | `/etc/dbus-1/system.d/stephania-maint-rauc.conf` — RAUC: status for everyone, `InstallBundle` for stephania-maint, everything else root only |
+| `stephania-update-fetch@.service` | `/etc/systemd/system/` — `@check` / `@install`: look for, download and install the latest release as stephania-maint (docs/UPDATE.md "Updating from the network") |
+| `stephania-control.polkit.rules` | `/etc/polkit-1/rules.d/50-stephania-control.rules` — control may start exactly those two units |
 | `stephania-time-sync.service` | `/etc/systemd/system/` — waits (at most 45 s) for systemd-timesyncd before the engine starts |
 | `../os/bluez/main.conf` | `/etc/bluetooth/main.conf` (LE-only, static address, MTU 517) |
 | `stephania.sysusers.conf` | `/usr/lib/sysusers.d/stephania.conf` |

@@ -89,6 +89,42 @@ status, `stephania-maint` may also call `InstallBundle`, and only root may
 (`pending`, bad slots) is a small JSON file on the data partition; every
 file is replaced atomically (write, fsync, rename, fsync dir).
 
+## Updating from the network
+The device fetches its own updates; nobody copies a bundle to it.
+`stephania-update-fetch` (`os/rauc/stephania-update-fetch`) runs as the
+oneshot units `stephania-update-fetch@check.service` (is there a newer
+release?) and `stephania-update-fetch@install.service` (also install it):
+
+1. `https://github.com/ryosk7/Stephania/releases/latest` redirects to the
+   newest release tag; a version not higher than `/etc/stephania-version`
+   is "up to date" and nothing is downloaded.
+2. `install` downloads `stephania-os-pi5.raucb` of exactly that tag over
+   HTTPS into `/var/lib/stephania/update-fetch` (data partition; refused
+   without room for it), then runs `rauc install` and reboots once into
+   the trial (Flow above). The bundle is deleted after the install, also
+   when RAUC refuses it.
+3. Progress is in `state.json` there: `checking`, `up_to_date`,
+   `available`, `downloading`, `installing`, `rebooting` or `failed` with
+   the reason (RAUC's message when it refused).
+
+The download is not trusted: RAUC accepts only a bundle signed with the
+release key and not older than the installed version, and the pre-install
+guard refuses while streaming. HTTPS only keeps a network from swapping in
+a different (still signed) release.
+
+Who may start it: the control plane, and nothing else, may start exactly
+these two units (`systemd/stephania-control.polkit.rules`); they run as
+`stephania-maint`, which already may install bundles and reboot into a
+trial. The API is `GET /api/v1/system/update` (state, for any account) and
+`POST /api/v1/system/update/check` / `POST /api/v1/system/update` (admins,
+including the owner token Connect holds), `contracts/openapi.yaml`.
+Stephania Connect shows "Update to <version>" on the device screen; Studio
+and `stephctl update` use the same API.
+
+Tested by `ci/update-fetch-test.sh` (decisions, download, refusal,
+reporting, against a fake release server) and
+`services/control/test/system_update_test.rb` (API, roles, stale runs).
+
 ## Verified in CI (`.github/workflows/os.yml`, `ci/update-e2e.sh`)
 Real RAUC v1.15 (built from source) on a 6.8 kernel. Found while setting this up: on kernels whose dm-verity status carries an FEC field (`V -`), RAUC v1.15 refuses to mount verity bundles; the image must pin a kernel/RAUC pair that agree (risk register) with verity bundles on loop devices, test-only
 signing PKI generated per run, emulated tryboot firmware:

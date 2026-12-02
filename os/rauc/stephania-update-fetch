@@ -1,0 +1,100 @@
+#!/bin/sh
+# Over-the-air update from the published releases (docs/UPDATE.md "Updating
+# from the network"). Run by stephania-update-fetch@check.service and
+# stephania-update-fetch@install.service, which the control plane starts.
+#
+#   stephania-update-fetch check     find the latest release, record it
+#   stephania-update-fetch install   ... and if newer, download its bundle,
+#                                    install it (RAUC) and boot it once
+#
+# Trust comes from RAUC, not from the download: the bundle must be signed by
+# the release key in /etc/rauc/keyring.pem, and the pre-install handler
+# refuses an older version and any install while streaming. The download
+# only has to arrive; HTTPS keeps it from being swapped on the way.
+#
+# Progress is written to $STATE (JSON, replaced atomically) for the control
+# plane: {"state", "current", "latest", "size", "message", "at"}.
+set -eu
+
+mode=${1:-}
+case $mode in check|install) ;; *) echo "usage: stephania-update-fetch check|install" >&2; exit 2 ;; esac
+
+releases=${STEPHANIA_UPDATE_RELEASES:-https://github.com/ryosk7/Stephania/releases}
+asset=${STEPHANIA_UPDATE_ASSET:-stephania-os-pi5.raucb}
+dir=${STEPHANIA_UPDATE_DIR:-/var/lib/stephania/update-fetch}
+version_file=${STEPHANIA_VERSION_FILE:-/etc/stephania-version}
+STATE=$dir/state.json
+bundle=$dir/bundle.raucb
+
+current=$(tr -d ' \n' <"$version_file" 2>/dev/null || true)
+latest=
+size=
+
+# Strings in the state file are limited to a safe alphabet, so no JSON
+# escaping is needed.
+clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9 .,:;/_+()-' | cut -c1-200; }
+
+state() { # state [message]
+  tmp=$STATE.tmp
+  printf '{"state":"%s","current":"%s","latest":"%s","size":%s,"message":"%s","at":%s}\n' \
+    "$1" "$(clean "$current")" "$(clean "$latest")" "${size:-null}" "$(clean "${2:-}")" "$(date +%s)" >"$tmp"
+  mv -f "$tmp" "$STATE"
+}
+
+fail() { rm -f "$bundle.part"; state failed "$1"; echo "stephania-update-fetch: $1" >&2; exit 1; }
+
+# One run at a time (check and install share state.json and the bundle).
+exec 9>"$dir/lock"
+flock -w 600 9 || { echo "stephania-update-fetch: another run is still going" >&2; exit 1; }
+
+curl_() { curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 20 "$@"; }
+
+# An install reports itself as downloading from the start, so the phone
+# that asked for it never sees it fall back to "available".
+if [ "$mode" = install ]; then state downloading; else state checking; fi
+# /releases/latest redirects to /releases/tag/v<version>.
+url=$(curl_ -L -o /dev/null -w '%{url_effective}' "$releases/latest") || fail "cannot reach the release server; check the internet connection"
+tag=${url##*/tag/}
+case $tag in
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *) fail "the release server answered without a release" ;;
+esac
+latest=${tag#v}
+case $latest in *[!0-9.]*) fail "unexpected release version" ;; esac
+
+newer() { # newer A B: A is a higher version than B
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
+}
+
+if [ -n "$current" ] && ! newer "$latest" "$current"; then
+  state up_to_date
+  exit 0
+fi
+if [ "$mode" = check ]; then
+  state available
+  exit 0
+fi
+
+src=$releases/download/$tag/$asset
+size=$(curl_ -L -I "$src" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')
+case $size in ''|*[!0-9]*) size= ;; esac
+avail=$(df -Pk "$dir" | awk 'NR == 2 { print $4 * 1024 }')
+if [ -n "$size" ] && [ "$avail" -lt $((size + 64 * 1024 * 1024)) ]; then
+  fail "not enough free space for the update"
+fi
+
+rm -f "$bundle" "$bundle.part"
+state downloading
+curl_ -L --retry 3 --retry-delay 5 -o "$bundle.part" "$src" || fail "the download failed; try again"
+mv -f "$bundle.part" "$bundle"
+
+state installing
+# RAUC verifies the signature, compatibility and version (refusing an older
+# one) and that nothing is on air, then writes the other slot.
+if ! out=$(rauc install "$bundle" 2>&1); then
+  rm -f "$bundle"
+  fail "$(printf '%s' "$out" | tail -n1)"
+fi
+rm -f "$bundle"
+state rebooting
+exec systemctl reboot '0 tryboot'

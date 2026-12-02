@@ -20,6 +20,7 @@ require_relative "lib/template_validator"
 require_relative "lib/output_store"
 require_relative "lib/stream_intent"
 require_relative "lib/body_limit"
+require_relative "lib/system_update"
 require_relative "lib/revocations"
 
 # Stephania management plane. Contract: contracts/openapi.yaml.
@@ -86,6 +87,7 @@ class Control < Sinatra::Base
   # HTTP 500 in the first foundation CI run.
   class << self
     attr_accessor :db, :token, :engine, :events, :poller, :levels, :lan, :phone, :maint, :assets_dir
+    attr_accessor :system_update
     attr_writer :throttle, :login_gate
     # Stream destination (OutputStore); see the /api/v1/output routes.
     attr_accessor :stream_output
@@ -135,6 +137,7 @@ class Control < Sinatra::Base
       # stephania-maint (docs/MAINTENANCE.md), same framing. Starting sshd
       # happens inside window.open, hence the longer timeout.
       self.maint = EngineClient.new(socket_path: env.fetch("STEPHANIA_MAINT_SOCKET", "/run/stephania-maint/maint.sock"), timeout: 15.0, max_connections: 2)
+      self.system_update = SystemUpdate.from_env(env)
       self.assets_dir = env.fetch("STEPHANIA_ASSETS_DIR") { File.join(Dir.tmpdir, "stephania-assets-#{Process.pid}") }
       configure_storage(env.fetch("STEPHANIA_CONTROL_DB", ":memory:"))
       self.stream_output = OutputStore.new(OutputStore.path_from_env(env))
@@ -304,6 +307,18 @@ class Control < Sinatra::Base
     # not start) is the device's fault, not the request's.
     MAINT_STATUS = {"invalid_code" => 401, "code_throttled" => 429, "window_open" => 409, "window_closed" => 409,
                     "not_window_opener" => 403, "certificate_not_found" => 404, "invalid_params" => 422, "internal" => 503}.freeze
+
+    def start_system_update(mode)
+      updates = settings.system_update
+      if updates.active?
+        fail_with 409, "update_in_progress", "an update check or install is already running"
+      end
+      unless updates.start(mode)
+        fail_with 503, "update_unavailable", "the device could not start the update service"
+      end
+      settings.events.publish(mode == "install" ? "system.update_started" : "system.update_check_started", {actor: maint_actor_or_owner})
+      json_reply(updates.status, 202)
+    end
 
     def maint_call(method, params)
       settings.maint.call(method, params, request_id: request_id)
@@ -1190,6 +1205,23 @@ class Control < Sinatra::Base
     AudioSettings.save(db, merged)
     settings.events.publish("audio.configured", {inputs: merged.values})
     json_reply({stored: merged.values, engine: applied, applied: !applied.nil?})
+  end
+
+  # Updating from the network (docs/UPDATE.md): the device downloads the
+  # latest signed release and installs it itself. Anyone signed in may see
+  # whether an update exists; starting one is an admin write (operators may
+  # write only OPERATOR_WRITES). RAUC refuses while streaming, an older
+  # version and anything not signed with the release key.
+  get "/api/v1/system/update" do
+    json_reply(settings.system_update.status)
+  end
+
+  post "/api/v1/system/update/check" do
+    start_system_update("check")
+  end
+
+  post "/api/v1/system/update" do
+    start_system_update("install")
   end
 
   # Maintenance SSH (docs/MAINTENANCE.md). Admins only; control relays to
