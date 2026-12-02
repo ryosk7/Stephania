@@ -1,0 +1,12 @@
+// Install as /etc/polkit-1/rules.d/50-stephania-control.rules
+// What the control plane may ask systemd for: start the network update
+// (docs/UPDATE.md "Updating from the network"). The update itself runs as
+// stephania-maint, and RAUC accepts only a bundle signed with the release key.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "stephania-control") return polkit.Result.NOT_HANDLED;
+    if (action.id === "org.freedesktop.systemd1.manage-units" && action.lookup("verb") === "start") {
+        var unit = action.lookup("unit");
+        if (unit === "stephania-update-fetch@check.service" || unit === "stephania-update-fetch@install.service") return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

@@ -416,7 +416,8 @@ export interface paths {
          *     maintenance.root_certificate_issued ({actor, serial, valid_before,
          *     client_addr}), maintenance.certificate_revoked ({actor, serial}),
          *     maintenance.window_closed ({actor}, when closed
-         *     through the API or by an account change), output.changed
+         *     through the API or by an account change), system.update_check_started /
+         *     system.update_started ({actor}), output.changed
          *     ({configured}; never the URL or key). Comment lines are
          *     keepalives (every 15 s). Slow consumers are disconnected. Unknown
          *     event names must be ignored.
@@ -1637,6 +1638,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether a newer release exists, and the progress of an update
+         * @description Updating from the network (docs/UPDATE.md): the device downloads the
+         *     latest published release and installs it into its other slot (RAUC,
+         *     signed bundles only), then boots it once and keeps it if healthy.
+         *     State comes from the last check or install; start a check with
+         *     POST /system/update/check.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description State */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemUpdate"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        /**
+         * Download and install the latest release (admin only)
+         * @description Returns at once (202); poll GET /system/update. The device reboots
+         *     when the install is written (state rebooting) and comes back on the
+         *     new version, or on the old one if the new one is unhealthy. RAUC
+         *     refuses while streaming, an older version and an unsigned bundle
+         *     (state failed with its message). 409 update_in_progress while a
+         *     check or install runs.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Started */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemUpdate"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/update/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look for a newer release (admin only) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Started; poll GET /system/update */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemUpdate"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audio": {
         parameters: {
             query?: never;
@@ -2108,6 +2219,22 @@ export interface components {
             revision: number;
             document: components["schemas"]["scene.schema"];
         };
+        SystemUpdate: {
+            /** @enum {string} */
+            state: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "installing" | "rebooting" | "failed";
+            /** @description Installed version */
+            current: string | null;
+            /** @description Latest published version */
+            latest: string | null;
+            /** @description Bundle size in bytes while downloading or later */
+            size: number | null;
+            /** @description Bytes downloaded so far (state downloading) */
+            downloaded: number | null;
+            /** @description Why it failed (state failed) */
+            message: string | null;
+            /** @description Unix time of the last state change */
+            at: number | null;
+        };
         MaintenanceWindow: {
             /** @description Only for the account that opened the window */
             window_id?: string;
@@ -2144,6 +2271,7 @@ export interface components {
                  *     invalid_code(401, maintenance) code_throttled(429) window_open(409) window_closed(409)
                  *     not_window_opener(403) certificate_not_found(404, maintenance) reserved_username(422 on create, 409 on maintenance) maintenance_failed(503) maintenance_unavailable(503) invalid_params(422, maintenance)
                  *     invalid_output(422) storage_failed(503)
+                 *     update_in_progress(409) update_unavailable(503)
                  *     internal_error(500);
                  *     unrecognised engine codes are passed through with 502.
                  */

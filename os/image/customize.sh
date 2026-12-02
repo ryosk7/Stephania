@@ -10,7 +10,7 @@ echo stephania >"$r/etc/hostname"
 
 # Binaries and helpers.
 install -m 0755 "$bins"/stephania "$bins"/stephania-phone "$bins"/stephania-ble "$bins"/stephania-provision "$bins"/stephania-pki "$bins"/stephania-bootctl "$bins"/stephania-maint "$bins"/steph "$r/usr/local/bin/"
-install -m 0755 "$repo/os/rauc/stephania-update" "$r/usr/local/bin/stephania-update"
+install -m 0755 "$repo/os/rauc/stephania-update" "$repo/os/rauc/stephania-update-fetch" "$r/usr/local/bin/"
 install -d "$r/usr/local/lib/stephania" "$r/usr/local/sbin"
 install -m 0755 "$repo/os/rauc/rauc-pre-install" "$r/usr/local/lib/stephania/rauc-pre-install"
 install -m 0755 "$repo/os/image/stephania-overlay-init" "$r/usr/local/sbin/stephania-overlay-init"
@@ -62,6 +62,7 @@ install -m 0644 "$repo/os/rauc/system.conf" "$r/etc/rauc/system.conf"
 install -m 0644 "$repo/systemd/stephania-ble.dbus.conf" "$r/etc/dbus-1/system.d/stephania-ble.conf"
 install -m 0644 "$repo/systemd/stephania-provision.polkit.rules" "$r/etc/polkit-1/rules.d/50-stephania-provision.rules"
 install -m 0644 "$repo/systemd/stephania-maint.polkit.rules" "$r/etc/polkit-1/rules.d/50-stephania-maint.rules"
+install -m 0644 "$repo/systemd/stephania-control.polkit.rules" "$r/etc/polkit-1/rules.d/50-stephania-control.rules"
 install -m 0644 "$repo/systemd/stephania-maint-rauc.dbus.conf" "$r/etc/dbus-1/system.d/stephania-maint-rauc.conf"
 # Claim blink code: stephania-provision may write the activity LED's
 # trigger and brightness (contracts/ble-protocol.md, "Device identity").

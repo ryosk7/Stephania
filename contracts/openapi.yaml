@@ -206,7 +206,8 @@ paths:
         maintenance.root_certificate_issued ({actor, serial, valid_before,
         client_addr}), maintenance.certificate_revoked ({actor, serial}),
         maintenance.window_closed ({actor}, when closed
-        through the API or by an account change), output.changed
+        through the API or by an account change), system.update_check_started /
+        system.update_started ({actor}), output.changed
         ({configured}; never the URL or key). Comment lines are
         keepalives (every 15 s). Slow consumers are disconnected. Unknown
         event names must be ignored.
@@ -705,6 +706,48 @@ paths:
       responses:
         "204": {description: Revoked (also when it already was)}
         default: {$ref: "#/components/responses/Error"}
+  /system/update:
+    get:
+      summary: Whether a newer release exists, and the progress of an update
+      description: |
+        Updating from the network (docs/UPDATE.md): the device downloads the
+        latest published release and installs it into its other slot (RAUC,
+        signed bundles only), then boots it once and keeps it if healthy.
+        State comes from the last check or install; start a check with
+        POST /system/update/check.
+      responses:
+        "200":
+          description: State
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SystemUpdate"}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      summary: Download and install the latest release (admin only)
+      description: |
+        Returns at once (202); poll GET /system/update. The device reboots
+        when the install is written (state rebooting) and comes back on the
+        new version, or on the old one if the new one is unhealthy. RAUC
+        refuses while streaming, an older version and an unsigned bundle
+        (state failed with its message). 409 update_in_progress while a
+        check or install runs.
+      responses:
+        "202":
+          description: Started
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SystemUpdate"}
+        default: {$ref: "#/components/responses/Error"}
+  /system/update/check:
+    post:
+      summary: Look for a newer release (admin only)
+      responses:
+        "202":
+          description: Started; poll GET /system/update
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SystemUpdate"}
+        default: {$ref: "#/components/responses/Error"}
   /audio:
     get:
       summary: Program audio inputs (stored configuration and live engine status)
@@ -962,6 +1005,19 @@ components:
         id: {$ref: "#/components/schemas/Id"}
         revision: {type: integer, minimum: 1}
         document: {$ref: "scene.schema.json"}
+    SystemUpdate:
+      type: object
+      required: [state, current, latest, size, downloaded, message, at]
+      properties:
+        state:
+          type: string
+          enum: [idle, checking, up_to_date, available, downloading, installing, rebooting, failed]
+        current: {type: [string, "null"], description: Installed version}
+        latest: {type: [string, "null"], description: Latest published version, from the last check}
+        size: {type: [integer, "null"], description: Bundle size in bytes while downloading or later}
+        downloaded: {type: [integer, "null"], description: Bytes downloaded so far (state downloading)}
+        message: {type: [string, "null"], description: Why it failed (state failed)}
+        at: {type: [integer, "null"], description: Unix time of the last state change}
     MaintenanceWindow:
       type: object
       required: [root, actor, user, opened_at, expires_at, sessions_end_at, accepting]
@@ -1009,6 +1065,7 @@ components:
                 invalid_code(401, maintenance) code_throttled(429) window_open(409) window_closed(409)
                 not_window_opener(403) certificate_not_found(404, maintenance) reserved_username(422 on create, 409 on maintenance) maintenance_failed(503) maintenance_unavailable(503) invalid_params(422, maintenance)
                 invalid_output(422) storage_failed(503)
+                update_in_progress(409) update_unavailable(503)
                 internal_error(500);
                 unrecognised engine codes are passed through with 502.
             message: {type: string}

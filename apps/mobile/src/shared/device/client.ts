@@ -26,6 +26,11 @@ export type SceneLayer = {
   x: number; y: number; width: number; height: number; visible: boolean; color?: string;
 };
 export type StoredScene = {id: string; revision: number; document: {name: string; version: number; layers?: SceneLayer[]; canvas?: {background?: string}}};
+/** GET /system/update (docs/UPDATE.md "Updating from the network"). */
+export type SystemUpdate = {
+  state: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'installing' | 'rebooting' | 'failed';
+  current: string | null; latest: string | null; size: number | null; downloaded: number | null; message: string | null; at: number | null;
+};
 export type AudioInput = {id: 'hdmi' | 'mic'; enabled: boolean; device: string; channels: number; gain_db: number; muted: boolean};
 
 export const TIMEOUT_MS = 8000;
@@ -168,6 +173,9 @@ export class DeviceClient {
     this.call<{sdp: string}>('/cameras/session/offer', 'POST', replace ? {sdp, tracks, replace: true} : {sdp, tracks});
   cameraSession = () => this.call<{state: string; access_units?: number; dropped?: number}>('/cameras/session');
   cameraClose = () => this.call<void>('/cameras/session', 'DELETE');
+  updateStatus = () => this.call<SystemUpdate>('/system/update');
+  checkForUpdate = () => this.call<SystemUpdate>('/system/update/check', 'POST');
+  installUpdate = () => this.call<SystemUpdate>('/system/update', 'POST');
   /** Any cheap authenticated call, to measure the device clock. */
   syncClock = async () => { await this.call<unknown>('/capabilities'); return this.clock; };
 }
