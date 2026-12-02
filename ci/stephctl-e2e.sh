@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # stephctl end to end (docs/MAINTENANCE.md): the real CLI against the real
 # control plane (Puma, TLS with the device PKI), the real stephania-maint
-# and the real OpenSSH server and client. Pins the CA by fingerprint, signs
-# in with a Studio admin account, opens a window with a code, logs in by
-# certificate, copies files with scp, and checks what must be refused.
+# and the real OpenSSH server and client. Pairs with the string Connect
+# copies (token + CA pin, no fingerprint or password), and also pins the CA
+# by fingerprint and signs in with a Studio admin account; opens a window
+# with a code, logs in by certificate, copies files with scp, and checks
+# what must be refused.
 # sshd runs as the current user on a free port; STEPHCTL_SSH_USER and
 # STEPHCTL_SSH_PORT point the CLI at it instead of maint@<device>:22.
 # stephania-maint refuses loopback and the device's own addresses as
@@ -176,6 +178,34 @@ rc=0; echo 'operators read only here' | STEPHCTL_CONFIG_DIR=$w/op ctl login "$de
 [ "$rc" = 0 ] || fail "operator login: $rc"
 rc=0; STEPHCTL_CONFIG_DIR=$w/op STEPHCTL_CODE=$(code) ctl ssh -- true 2>"$w/ctl.err" || rc=$?
 [ "$rc" = 5 ] && ok "an operator account cannot open maintenance (exit 5)" || fail "operator: exit $rc $(cat "$w/ctl.err")"
+
+# Pairing from Connect (Maintenance > Use from a Mac): a token of its own,
+# the addresses and the CA's SHA-256; nothing to compare, no password.
+ptoken="t3b_$(openssl rand -hex 32)"; ptid=$(openssl rand -hex 4)
+ca=$(openssl x509 -in "$w/pki/ca.pem" -outform der | sha256sum | cut -c1-64)
+python3 -I -c '
+import hashlib, json, sys, time
+path, token, tid = sys.argv[1:]
+try: doc = json.load(open(path))
+except FileNotFoundError: doc = {"tokens": []}
+doc["tokens"].append({"id": tid, "sha256": hashlib.sha256(token.encode()).hexdigest(), "created_unix": int(time.time())})
+json.dump(doc, open(path, "w"))
+' "$w/tokens.json" "$ptoken" "$ptid"
+pairing="stephania-pair:1?host=stephania-ci.local&ip=$dev&port=$port&ca=$ca&token=$ptoken&id=$ptid"
+other="stephania-pair:1?host=stephania-ci.local&ip=$dev&port=$port&ca=$(printf '0%.0s' $(seq 64))&token=$ptoken&id=$ptid"
+pc() { STEPHCTL_CONFIG_DIR=$w/paired "$bins/stephctl" "$@"; }
+rc=0; pc pair "$other" 2>"$w/ctl.err" || rc=$?
+[ "$rc" = 3 ] && [ ! -f "$w/paired/devices.toml" ] && ok "a pairing naming another CA is refused and nothing is pinned" || fail "pair other CA: exit $rc $(cat "$w/ctl.err")"
+pc pair "$pairing" 2>"$w/ctl.err" || fail "pair: $(cat "$w/ctl.err")"
+pc devices | grep -q "paired" && grep -q "$ca" "$w/paired/devices.toml" && ! grep -q "$ptoken" "$w/paired/devices.toml" \
+  && ok "pair pins the CA from the pairing and keeps the token out of devices.toml" || fail "paired devices: $(pc devices)"
+out=$(STEPHCTL_CODE=$(code) pc ssh -- echo paired-ok 2>"$w/ctl.err") || fail "paired ssh: $(cat "$w/ctl.err")"
+[ "$out" = paired-ok ] && grep -q "\"actor\":\"owner\",\"client_addr\":\"$cli\"" "$w/maint.log" \
+  && ok "a paired computer opens maintenance with the code, audited as the owner" || fail "paired ssh output: $out"
+sleep 0.5
+pc logout >/dev/null 2>&1 || fail "paired logout"
+rc=0; pc pair "$pairing" 2>"$w/ctl.err" || rc=$?
+[ "$rc" = 2 ] && grep -q "no longer accepts" "$w/ctl.err" && ok "logout revokes the paired token: the same pairing no longer works" || fail "revoked pairing: exit $rc $(cat "$w/ctl.err")"
 
 # A different CA (factory reset, or someone else on that address) is refused.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$w/other.key" -out "$w/other.pem" -days 1 -subj /CN=other 2>/dev/null

@@ -131,6 +131,23 @@ export async function updateEnrollmentUrls(deviceId: string, u: ManagementUrls):
   return u.urls;
 }
 
+/**
+ * Another computer was given access (stephctl pair, a second
+ * management.enroll): the device rotated the maintenance code secret and
+ * issued a token for that computer. This phone keeps its own token and
+ * stores the new secret, so its codes keep working. The pins must match.
+ */
+export async function adoptRotatedSecret(deviceId: string, e: ManagementEnrollment) {
+  const stored = await loadStored(deviceId);
+  if (!stored) throw new Error('This phone has not set up the device.');
+  if (!samePins(stored, e)) throw new Error('The device answered with a different certificate. Set it up again.');
+  const name = (await enrolledDevices()).find(d => d.deviceId === deviceId)?.name;
+  await saveEnrollment(deviceId, {
+    token: stored.token, tokenId: stored.tokenId, urls: e.urls, caSha256: e.caSha256,
+    ...(e.pcCaSha256 ? {pcCaSha256: e.pcCaSha256} : {}), ...(e.otpSecret ? {otpSecret: e.otpSecret} : {}),
+  }, name);
+}
+
 /** Same device CA, and the same PC CA unless this phone enrolled before it existed. */
 export function samePins(enrolled: Pick<ManagementEnrollment, 'caSha256' | 'pcCaSha256'>, reported: ManagementUrls): boolean {
   if (reported.caSha256 !== enrolled.caSha256) return false;

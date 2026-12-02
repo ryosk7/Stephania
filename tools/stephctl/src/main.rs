@@ -1,10 +1,13 @@
 //! stephctl: maintenance access to a Stephania device from a laptop
-//! (docs/MAINTENANCE.md). Signs in to the device's Studio account over
-//! HTTPS pinned to the device CA, opens a maintenance window with the
+//! (docs/MAINTENANCE.md). Authenticates over HTTPS pinned to the device CA,
+//! with the token Stephania Connect paired this computer with (`pair`) or
+//! a Studio account (`login`), opens a maintenance window with the
 //! 6-digit code from Stephania Connect, has a fresh Ed25519 key certified
 //! for a few minutes, and runs the system `ssh`/`scp` with it.
 mod api;
 mod discover;
+mod pairing;
+mod route;
 mod sshkey;
 mod store;
 
@@ -26,6 +29,9 @@ struct Fail(u8, String);
 impl Fail {
     fn general(msg: impl Into<String>) -> Self { Fail(1, msg.into()) }
     fn unreachable(device: &str) -> Self { Fail(2, format!("cannot reach {device} on the LAN")) }
+    /// Unreachable, naming a VPN tunnel that captures one of the addresses.
+    fn unreachable_at(device: &str, addresses: &[String]) -> Self { Fail(2, format!("cannot reach {device} on the LAN{}", route::hint(addresses))) }
+    fn unpaired() -> Self { Fail(2, "the device no longer accepts this computer's pairing (revoked, or the device was set up again): copy a new one in Stephania Connect (Maintenance > Use from a Mac) and run 'stephctl pair'".into()) }
     fn pin() -> Self { Fail(3, "device certificate changed: refusing (run 'stephctl forget' after a factory reset)".into()) }
     fn not_admin() -> Self { Fail(5, "this account cannot open maintenance".into()) }
 }
@@ -33,6 +39,7 @@ impl Fail {
 type Result<T> = std::result::Result<T, Fail>;
 
 const USAGE: &str = "usage:
+  stephctl pair [<pairing>]     (from Stephania Connect: Maintenance > Use from a Mac)
   stephctl login [<device>] [--username <name>] [--password-stdin] [--trust <fingerprint>]
   stephctl logout [<device>]
   stephctl devices
@@ -107,6 +114,7 @@ fn run(args: &[String]) -> Result<ExitCode> {
         }
     };
     match cmd.as_str() {
+        "pair" => pair(one(&o)?.as_deref()).map(|_| ExitCode::SUCCESS),
         "login" => login(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
         "logout" => logout(one(&o)?.as_deref()).map(|_| ExitCode::SUCCESS),
         "devices" => devices().map(|_| ExitCode::SUCCESS),
@@ -153,7 +161,7 @@ fn known(target: Option<&str>) -> Result<Device> {
     let all = store::load_devices().map_err(Fail::general)?;
     match target {
         None => match all.len() {
-            0 => Err(Fail::general("no device yet: run 'stephctl login'")),
+            0 => Err(Fail::general("no device yet: run 'stephctl pair' with the pairing from Stephania Connect")),
             1 => Ok(all[0].clone()),
             _ => Err(Fail::general(format!(
                 "several devices are known, name one: {}",
@@ -165,7 +173,7 @@ fn known(target: Option<&str>) -> Result<Device> {
             all.into_iter()
                 .find(|d| d.name.eq_ignore_ascii_case(t) || d.host.eq_ignore_ascii_case(t)
                     || d.host.eq_ignore_ascii_case(&format!("{t}.local")) || d.addresses.iter().any(|a| a == t))
-                .ok_or_else(|| Fail::general(format!("{t} is not known: run 'stephctl login {t}'")))
+                .ok_or_else(|| Fail::general(format!("{t} is not known: run 'stephctl pair' with its pairing from Stephania Connect")))
         }
     }
 }
@@ -214,7 +222,7 @@ fn connect(device: &mut Device) -> Result<(api::Client, String)> {
             candidates = discover::resolve(&device.host);
         }
     }
-    Err(Fail::unreachable(if device.host.is_empty() { &device.name } else { &device.host }))
+    Err(Fail::unreachable_at(if device.host.is_empty() { &device.name } else { &device.host }, &tried))
 }
 
 fn split_port(target: &str) -> (String, u16) {
@@ -265,7 +273,7 @@ fn first_contact(target: Option<&str>, o: &Opts) -> Result<Device> {
     let label = if host.is_empty() { addresses[0].clone() } else { host.clone() };
     let (address, ca_pem) = addresses.iter()
         .find_map(|a| api::fetch_ca_unverified(a, port).ok().map(|pem| (a.clone(), pem)))
-        .ok_or_else(|| Fail::unreachable(&label))?;
+        .ok_or_else(|| Fail::unreachable_at(&label, &addresses))?;
     let der = api::pem_to_der(&ca_pem).ok_or_else(|| Fail::general("the device sent no certificate"))?;
     let sha = api::sha256_hex(&der);
     let fingerprint = api::short_fingerprint(&sha);
@@ -336,10 +344,10 @@ fn sign_in(client: &api::Client, device: &Device, o: &Opts) -> Result<Session> {
     Err(Fail::general("unknown user or wrong password"))
 }
 
-/// The saved session, or a new sign-in when it is missing or expired.
+/// The saved pairing or session, or a new sign-in when it is missing or expired.
 fn session(client: &api::Client, device: &Device, o: &Opts) -> Result<Session> {
     match store::load_session(&device.name) {
-        Some(s) if s.expires_at_unix > now() + 30 => Ok(s),
+        Some(s) if s.token.is_some() || s.expires_at_unix > now() + 30 => Ok(s),
         _ => sign_in(client, device, o),
     }
 }
@@ -347,7 +355,10 @@ fn session(client: &api::Client, device: &Device, o: &Opts) -> Result<Session> {
 /// One authenticated call; signs in again once if the session was rejected.
 fn authed(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, method: &str, path: &str, body: Option<&Value>) -> Result<api::Response> {
     for _ in 0..2 {
-        let r = client.call(method, path, body, Some((&s.cookie, &s.csrf_token))).map_err(|_| Fail::unreachable(&device.name))?;
+        let r = client.call(method, path, body, Some(s.auth())).map_err(|_| Fail::unreachable(&device.name))?;
+        if r.status == 401 && r.error_code() != "invalid_code" && s.token.is_some() {
+            return Err(Fail::unpaired());
+        }
         if r.status == 401 && r.error_code() != "invalid_code" {
             store::delete_session(&device.name);
             *s = sign_in(client, device, o)?;
@@ -362,6 +373,78 @@ fn authed(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, meth
 }
 
 // --- Commands ---------------------------------------------------------------
+
+/// The pairing Stephania Connect copied: given, on the clipboard, or typed.
+fn pairing_text(given: Option<&str>) -> Result<(String, bool)> {
+    if let Some(t) = given { return Ok((t.to_string(), false)); }
+    if let Some(t) = clipboard().filter(|t| t.trim().starts_with(pairing::PREFIX)) {
+        return Ok((t, true));
+    }
+    Ok((read_line("Pairing from Stephania Connect (Maintenance > Use from a Mac): ")?, false))
+}
+
+/// macOS shares the iPhone's clipboard (Universal Clipboard).
+fn clipboard() -> Option<String> {
+    if !cfg!(target_os = "macos") { return None; }
+    let out = std::process::Command::new("/usr/bin/pbpaste").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn clear_clipboard() {
+    if !cfg!(target_os = "macos") { return; }
+    if let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn() {
+        drop(child.stdin.take());
+        let _ = child.wait();
+    }
+}
+
+/// Pins the device CA named in the pairing (no fingerprint to compare:
+/// Connect got it from the device over Bluetooth) and stores the token.
+fn pair(given: Option<&str>) -> Result<()> {
+    let (text, from_clipboard) = pairing_text(given)?;
+    let p = pairing::parse(&text).map_err(Fail::general)?;
+    let mut candidates = p.ips.clone();
+    candidates.push(p.host.clone());
+    let mut tried = Vec::new();
+    let mut found = None;
+    let mut other_ca = false;
+    for round in 0..2 {
+        for a in candidates.iter().filter(|a| !tried.contains(*a)).cloned().collect::<Vec<_>>() {
+            tried.push(a.clone());
+            let Ok(pem) = api::fetch_ca_unverified(&a, p.port) else { continue };
+            match api::pem_to_der(&pem).map(|der| api::sha256_hex(&der)) {
+                Some(sha) if sha == p.ca_sha256 => { found = Some((a, pem)); break; }
+                _ => other_ca = true,
+            }
+        }
+        if found.is_some() || round == 1 { break; }
+        candidates = discover::resolve(&p.host);
+    }
+    let Some((address, ca_pem)) = found else {
+        return Err(if other_ca {
+            Fail(3, format!("something at {} answers with another certificate than the one Stephania Connect paired: refusing", p.host))
+        } else {
+            Fail::unreachable_at(&p.host, &tried)
+        });
+    };
+    let mut addresses = vec![address.clone()];
+    addresses.extend(p.ips.iter().filter(|a| **a != address).cloned());
+    let mut device = Device { name: short_name(&p.host), host: p.host.clone(), addresses, port: p.port, ca_sha256: p.ca_sha256.clone(), ca_pem };
+    let (client, _) = connect(&mut device)?;
+    let session = Session::paired(p.token.clone(), p.token_id.clone());
+    let r = client.call("GET", "/api/v1/maintenance", None, Some(session.auth())).map_err(|_| Fail::unreachable(&device.name))?;
+    match r.status {
+        200 => {}
+        401 => return Err(Fail::unpaired()),
+        s => return Err(Fail::general(format!("the device refused the pairing ({s}: {})", r.error_code()))),
+    }
+    store::delete_session(&device.name);
+    store::upsert_device(device.clone()).map_err(Fail::general)?;
+    store::save_session(&device.name, &session).map_err(Fail::general)?;
+    if from_clipboard { clear_clipboard(); }
+    eprintln!("Paired with {} ({address}). Next: stephctl ssh", device.name);
+    Ok(())
+}
 
 fn login(target: Option<&str>, o: &Opts) -> Result<()> {
     let existing = target.map_or_else(|| known(None).ok(), |t| known(Some(t)).ok());
@@ -379,7 +462,9 @@ fn logout(target: Option<&str>) -> Result<()> {
     let mut device = known(target)?;
     if let Some(s) = store::load_session(&device.name) {
         if let Ok((client, _)) = connect(&mut device) {
-            let _ = client.call("DELETE", "/api/v1/auth/session", None, Some((&s.cookie, &s.csrf_token)));
+            // A paired token revokes itself; a Studio session ends.
+            let path = match &s.token_id { Some(id) => format!("/api/v1/credentials/lan-tokens/{id}"), None => "/api/v1/auth/session".into() };
+            let _ = client.call("DELETE", &path, None, Some(s.auth()));
         }
     }
     store::delete_session(&device.name);
@@ -390,11 +475,12 @@ fn logout(target: Option<&str>) -> Result<()> {
 fn devices() -> Result<()> {
     let all = store::load_devices().map_err(Fail::general)?;
     if all.is_empty() {
-        println!("No devices. Run 'stephctl login'.");
+        println!("No devices. Run 'stephctl pair' with the pairing from Stephania Connect (Maintenance > Use from a Mac).");
         return Ok(());
     }
     for d in all {
         let session = match store::load_session(&d.name) {
+            Some(s) if s.token.is_some() => "paired".to_string(),
             Some(s) if s.expires_at_unix > now() => format!("signed in as {}", s.username),
             _ => "signed out".to_string(),
         };

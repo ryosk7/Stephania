@@ -10,6 +10,15 @@ use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 pub const COOKIE: &str = "stephania_session";
 
+/// How a call authenticates.
+#[derive(Clone, Copy, Debug)]
+pub enum Auth<'a> {
+    /// A Studio session (cookie + CSRF token).
+    Session { cookie: &'a str, csrf: &'a str },
+    /// A LAN token issued for this computer (stephctl pair).
+    Bearer(&'a str),
+}
+
 pub struct Response {
     pub status: u16,
     pub body: Value,
@@ -82,28 +91,33 @@ impl Client {
         Ok(Self { agent: agent(TlsConfig::builder().root_certs(roots).use_sni(false).build()), base: base_url(address, port) })
     }
 
-    /// One request. `session` adds the cookie, and the CSRF token on
-    /// state-changing calls.
-    pub fn call(&self, method: &str, path: &str, body: Option<&Value>, session: Option<(&str, &str)>) -> Result<Response, ureq::Error> {
+    /// One request. A Studio session adds the cookie, and the CSRF token on
+    /// state-changing calls; a paired token (stephctl pair) is a bearer.
+    pub fn call(&self, method: &str, path: &str, body: Option<&Value>, auth: Option<Auth<'_>>) -> Result<Response, ureq::Error> {
         let url = format!("{}{path}", self.base);
-        let cookie = session.map(|(c, _)| format!("{COOKIE}={c}"));
-        let csrf = session.map(|(_, t)| t.to_string());
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        match auth {
+            Some(Auth::Session { cookie, csrf }) => {
+                headers.push(("Cookie", format!("{COOKIE}={cookie}")));
+                if method != "GET" { headers.push(("X-CSRF-Token", csrf.to_string())); }
+            }
+            Some(Auth::Bearer(token)) => headers.push(("Authorization", format!("Bearer {token}"))),
+            None => {}
+        }
         let mut resp = match method {
             "GET" => {
                 let mut r = self.agent.get(&url);
-                if let Some(c) = &cookie { r = r.header("Cookie", c); }
+                for (k, v) in &headers { r = r.header(*k, v); }
                 r.call()?
             }
             "DELETE" => {
                 let mut r = self.agent.delete(&url);
-                if let Some(c) = &cookie { r = r.header("Cookie", c); }
-                if let Some(t) = &csrf { r = r.header("X-CSRF-Token", t); }
+                for (k, v) in &headers { r = r.header(*k, v); }
                 r.call()?
             }
             _ => {
                 let mut r = self.agent.post(&url).header("Content-Type", "application/json");
-                if let Some(c) = &cookie { r = r.header("Cookie", c); }
-                if let Some(t) = &csrf { r = r.header("X-CSRF-Token", t); }
+                for (k, v) in &headers { r = r.header(*k, v); }
                 r.send(serde_json::to_vec(body.unwrap_or(&Value::Null)).unwrap_or_default())?
             }
         };
