@@ -333,8 +333,13 @@ with the device CA chain (docs/AUTH.md).
   every response) and computes codes on the device's time, measuring again
   every few minutes. Without an offset from the last 5 minutes it uses the
   phone's time and says so.
-- **Fingerprint.** The device screen shows the CA fingerprint in the same
-  short form as `stephctl login` (below).
+- **Use from a Mac.** One button on the Maintenance screen: after Face ID
+  (or the passcode), Connect asks the device over Bluetooth for a token of
+  the computer's own (`management.enroll`, sealed to the owner key), keeps
+  the rotated code secret it carries, and copies a pairing string for
+  `stephctl pair` (below). Nobody compares a fingerprint: the string
+  carries the CA pin Connect got from the device. On a Mac with the same
+  Apple account the clipboard is shared (Universal Clipboard).
 
 ## stephctl (CLI)
 
@@ -347,8 +352,9 @@ Released with each `v*` tag next to the OS image.
 ### Commands
 
 ```text
+stephctl pair [<pairing>]          pair with the string Connect copied (no password)
 stephctl login [<device>]          trust a device and sign in to it
-stephctl logout [<device>]         forget the session (keeps the CA pin)
+stephctl logout [<device>]         forget the session or revoke the pairing (keeps the CA pin)
 stephctl devices                   list known devices, session state
 stephctl ssh [<device>] [--root] [-- <command…>]   open a maintenance shell or run a command
 stephctl cp <src> <dst>            copy files (scp syntax; device:path)
@@ -362,7 +368,36 @@ stephctl forget <device>           remove the device, its pin and session
 address. With one known device it can be left out; with none, `login`
 browses `_stephania._tcp` and lists what it finds.
 
+### `stephctl pair`
+
+The way to start. Connect's "Use from a Mac" copies
+
+```text
+stephania-pair:1?host=<host>.local[&ip=<address>…]&port=<port>&ca=<sha256>&token=t3b_<64 hex>&id=<8 hex>
+```
+
+(examples and refused variants: `contracts/fixtures/pairing/v1.json`,
+tested by both Connect and stephctl). `stephctl pair` reads it from the
+argument, the macOS clipboard or a prompt, and checks every field's shape
+(only `.local` names, only private, link-local or ULA addresses). It
+fetches `/device-ca.pem` from the listed addresses (then mDNS) and pins it
+only if its SHA-256 equals `ca`; something answering with another CA is
+refused (exit 3). It then checks the token against the device and stores
+it like a session; a pairing read from the clipboard is cleared from it.
+
+The token is an enrolled owner token (docs/AUTH.md) of this computer
+alone: the device audits its maintenance as `owner`, and it is revoked by
+`stephctl logout`, by "Enrolled phones" in the Studio, or by a factory
+reset. The per-window code from Connect is still required for `ssh` and
+`cp`, so a copied pairing alone does not open a shell.
+
+When the device does not answer, stephctl checks whether the OS routes its
+address into a VPN tunnel (Cloudflare WARP and similar clients route
+private ranges into theirs) and says so, with what to exclude.
+
 ### `stephctl login`
+
+For Studio accounts.
 
 1. Resolve the device (mDNS, or the given name/address, port 9443).
 2. **First contact only:** fetch the CA certificate, compute its SHA-256

@@ -28,12 +28,33 @@ struct DevicesFile {
     devices: Vec<Device>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A Studio sign-in (cookie + CSRF token), or a LAN token issued for this
+/// computer by Stephania Connect (`stephctl pair`; `token` set, no expiry).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
     pub cookie: String,
+    #[serde(default)]
     pub csrf_token: String,
     pub expires_at_unix: u64,
     pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+}
+
+impl Session {
+    pub fn paired(token: String, token_id: String) -> Self {
+        Self { expires_at_unix: u64::MAX, username: "owner".into(), token: Some(token), token_id: Some(token_id), ..Self::default() }
+    }
+
+    pub fn auth(&self) -> crate::api::Auth<'_> {
+        match &self.token {
+            Some(t) => crate::api::Auth::Bearer(t),
+            None => crate::api::Auth::Session { cookie: &self.cookie, csrf: &self.csrf_token },
+        }
+    }
 }
 
 pub fn config_dir() -> PathBuf {

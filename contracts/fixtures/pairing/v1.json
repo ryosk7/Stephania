@@ -1,0 +1,80 @@
+{
+  "_comment": "Pairing string from Stephania Connect to stephctl (docs/MAINTENANCE.md, 'stephctl pair'). Built by apps/mobile/src/features/maintenance/pairing.ts, parsed by tools/stephctl/src/pairing.rs; both test against this file.",
+  "valid": [
+    {
+      "urls": [
+        "https://stephania-4b09.local:9443/",
+        "https://192.168.0.229:9443/",
+        "https://[fd12:3456:789a::1]:9443/"
+      ],
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d",
+      "host": "stephania-4b09.local",
+      "ips": [
+        "192.168.0.229",
+        "fd12:3456:789a::1"
+      ],
+      "port": 9443,
+      "ca_sha256": "9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c",
+      "token": "t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "token_id": "1a2b3c4d"
+    },
+    {
+      "urls": [
+        "https://stephania-ab12.local:9443/"
+      ],
+      "string": "stephania-pair:1?host=stephania-ab12.local&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d",
+      "host": "stephania-ab12.local",
+      "ips": [],
+      "port": 9443,
+      "ca_sha256": "9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c",
+      "token": "t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "token_id": "1a2b3c4d"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "other scheme",
+      "string": "stephania-pair:2?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "no token",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&id=1a2b3c4d"
+    },
+    {
+      "why": "short token",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd&id=1a2b3c4d"
+    },
+    {
+      "why": "upper-case CA",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9AE75FCF98266B0DE12F070B110287BD5AFD2B77EFF5E7E3935651BF6D56549C&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "host not .local",
+      "string": "stephania-pair:1?host=evil.example.com&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "host with option",
+      "string": "stephania-pair:1?host=-oProxyCommand.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "bad address",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.999&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "public address",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=8.8.8.8&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "port zero",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=0&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d"
+    },
+    {
+      "why": "unknown key",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d&x=1"
+    },
+    {
+      "why": "duplicate token",
+      "string": "stephania-pair:1?host=stephania-4b09.local&ip=192.168.0.229&ip=fd12:3456:789a::1&port=9443&ca=9ae75fcf98266b0de12f070b110287bd5afd2b77eff5e7e3935651bf6d56549c&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=1a2b3c4d&token=t3b_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
