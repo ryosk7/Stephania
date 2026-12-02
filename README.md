@@ -43,7 +43,7 @@ camera, and a browser is the control room.
 | 📱 **Your phone is the crew** | **Stephania Connect** sets the device up over Bluetooth, sends its front and rear cameras, switches layouts and mutes audio. |
 | 🖥️ **A studio in the browser** | **Stephania Studio** edits scenes of HDMI, phone cameras, images and text, with fades and revision history. |
 | 🛡️ **Hard to break on stage** | A phone or browser that drops out never stops a healthy HDMI broadcast; the engine retries transient faults and resumes after a restart. |
-| 🔐 **Secure by default** | First-come Bluetooth ownership with a blink-code check, pinned TLS on the LAN, roles and CSRF in the Studio, short-lived SSH certificates for maintenance. |
+| 🔐 **Secure by default** | First-come Bluetooth ownership (one tap, trust on first contact), pinned TLS on the LAN, roles and CSRF in the Studio, short-lived SSH certificates for maintenance. |
 | 🔄 **Updates you can trust** | Signed A/B updates with a trial boot and automatic rollback; releases are signed in a protected environment. |
 | 🧩 **Open and hackable** | MIT-licensed Rust, Ruby and TypeScript, with an OpenAPI contract, a JSON IPC and documented protocols. |
 
@@ -123,14 +123,11 @@ sequenceDiagram
   actor You
   participant C as Stephania Connect
   participant D as Stephania (BLE)
-  participant L as Green LED
   You->>C: Tap "Set up"
   C->>D: pairing.challenge
   D-->>C: nonce + committed salt
   C->>D: claim (X25519 phone key)
-  D-->>C: CLAIMED, salt revealed
-  D->>L: blink N times (N bound to the claim)
-  You->>C: "It blinked N times"
+  D-->>C: CLAIMED
   alt Wi-Fi
     C->>D: wifi.scan / wifi.configure (sealed PSK)
   else LAN cable
@@ -201,7 +198,7 @@ key fingerprints.
 
 | Screen | What it does |
 |---|---|
-| **Set up** | Claims a new device over Bluetooth, asks for the blink count, joins Wi-Fi (or uses the LAN cable) and enrolls the phone. |
+| **Set up** | Claims a new device over Bluetooth in one tap, joins Wi-Fi (or uses the LAN cable) and enrolls the phone. |
 | **Control** | Go live / stop, switch layouts, mute audio, live status. |
 | **Camera** | Sends the front or rear camera to the device over WebRTC. |
 | **Open on PC** | Shares the PC certificate file through the share sheet so a laptop can open the Studio. |

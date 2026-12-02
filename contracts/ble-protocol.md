@@ -118,24 +118,19 @@ Vectors are computed independently in Python (`fixtures/ble/generate.py`, `--che
 If BlueZ itself proves unsuitable on hardware, the adapter process can be replaced without touching the device core or the app. The options are a different host stack over HCI, or a BLE MCU over UART. Only `services/ble` changes.
 
 ## Device identity
-The claim alone authenticates the phone to the device, not the device to the phone. A peripheral that advertises the service UUID and answers `device.info` with `UNCLAIMED` is the other end of the X25519 exchange, so it computes a valid `confirm`. If the person picks it instead of their device, it would receive the owner key's seal: it could open the Wi-Fi password sent by `wifi.configure` and answer `management.enroll` with its own URLs and CA pin.
+The claim authenticates the phone to the device, not the device to the phone. A peripheral that advertises the service UUID and answers `device.info` with `UNCLAIMED` is the other end of the X25519 exchange, so it computes a valid `confirm`.
 
-**Claim blink code.** After a claim is stored, the device blinks its green activity LED (the Raspberry Pi's `ACT`, `led0` on older kernels; `STEPHANIA_LED` selects another LED class device or `none`) as many times as the blink code says, after a short dark pause, and then hands the LED back to its kernel trigger. Connect computes the same count and asks "How many times did the green light on your Stephania blink?" before it sends any Wi-Fi password and before `management.enroll`. A wrong answer is explained and can be retried after `device.identify` blinks the code again; after three wrong answers setup stops. The phone stores the challenge nonce and `led_commit` with its pending owner key, so a claim whose response was lost is still checked (`device.identify` returns `led_salt`, which the phone checks against the commitment).
+**Trust on first contact (owner decision, 2026-12).** Connect trusts the device the person picks in the accessory picker or setup sheet. It asks for no code or count: setup is one tap. After the claim every Wi-Fi password and the LAN enrollment are sealed under the owner key, so only the claimed device can open them.
 
-Why it holds:
-- An impostor cannot blink the LED of the device in front of the person. A device with no LED, or one that is not the impostor's claim, shows nothing or another count.
-- An impostor that relays (claims the real device itself and lets it blink) must make the real device's count equal the phone's. The phone's count depends on the phone's fresh key, sent after the impostor committed its challenge values; the real device's count depends on a salt the impostor sees only after its claim on the real device is stored, and a stored claim cannot be undone over BLE. So the impostor cannot choose either count and gets one guess at 1 in 5 per real device it takes over; that device then reports `CLAIMED` to its owner, who notices and rewrites the card.
-- The device keeps the code with the claim (`ownership.json`), so it survives a restart until the person confirms it.
+Accepted risk: during the seconds of setup, an attacker within Bluetooth range could imitate or relay the device. If the person picks the impostor, it receives the Wi-Fi password and can answer `management.enroll` with its own URLs and CA pin. Once a device is claimed, it refuses every other phone, and its owner key proves it on every later connection (`openAsOwner`). An impostor therefore has only the first-contact window.
 
-The image's udev rule (`systemd/stephania-led.rules`) lets the `stephania-provision` group write only the LED's `trigger` and `brightness`; `stephania-provision.service` keeps the rest of `/sys` read-only. Without an LED the device logs that the code is not shown and `device.identify` reports `led:false`; such a device cannot be confirmed and must be set up with a cable.
-
-The app also keeps its earlier safeguards:
-- **Wired first:** with an Ethernet cable connected the app skips Wi-Fi setup, so no Wi-Fi password is ever sent over Bluetooth. The blink code is still confirmed before enrollment.
+Safeguards that remain:
+- **Wired first:** with an Ethernet cable connected the app skips Wi-Fi setup, so no Wi-Fi password is sent over Bluetooth.
 - **Look-alikes:** the setup sheet warns when more than one device advertises the same name.
-- **Known devices:** a device this phone already holds an owner key for that now reports `UNCLAIMED` (a factory reset, a rewritten card, or a device imitating it with a cloned address) is not claimed until the person explicitly confirms they reset the device or rewrote its card; until then the existing key is kept.
-- **Lost claim response:** the phone stores the derived key and the LED check as pending before sending `pairing.claim`, uses them if the device turns out to be claimed, and promotes the key once a sealed response opens under it.
+- **Re-written card:** a device this phone already holds a key for that reports `UNCLAIMED` again is claimed again in place. The new key replaces the old one once the device proves it holds it. Nothing is asked: this is the same first-contact trust.
+- **Lost claim response:** the phone stores the derived key as pending before sending `pairing.claim`, uses it if the device turns out to be claimed, and promotes the key once a sealed response opens under it.
 
-Residual risk: 5 possible counts give a relaying impostor a 1 in 5 chance per device it takes over, and a person who ignores a mismatch or confirms without looking defeats the check. A longer code (more blinks or two rounds) would lower the first.
+The device still blinks its activity LED after a claim (`led_commit`, `device.identify`), and the Python test client still checks it, but Connect no longer asks about it. Removing it from the protocol is tracked as follow-up work.
 
 ## Verification (CI)
 - **Core rules:** Rust unit tests cover replay (challenges never replayed, cache not evictable by unauthenticated requests), interleaved peers, per-address lockout, sealing, worst-case sizes and persistence ordering. `stephania-ble` unit tests cover the single-central gate.
