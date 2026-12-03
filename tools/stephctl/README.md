@@ -10,6 +10,9 @@ stephctl ssh -- steph status       # one command
 stephctl cp bundle.raucb device:   # to the maintenance inbox
 stephctl cp device:/var/log/x.log .
 stephctl window --close
+stephctl metrics                   # current CPU, memory, temperature, network… (--watch)
+stephctl metrics cpu.percent --range 24h   # min/avg/max and a sparkline
+stephctl activity --kind maintenance.      # who did what, newest first
 ```
 
 Needs an admin Studio account and the OpenSSH client (`ssh`, `scp` ≥ 8.7).
@@ -32,5 +35,5 @@ Scripting and tests:
 | `STEPHCTL_SSH_USER`, `STEPHCTL_SSH_PORT` | test only: log in as another user/port than the device says (ci/stephctl-e2e.sh) |
 
 Exit codes: 2 device unreachable, 3 certificate does not match the pin,
-4 code not accepted or window closed, 5 account cannot open maintenance,
+4 code not accepted or window closed, 5 account cannot open maintenance (or read the activity log),
 6 OpenSSH client missing; otherwise the exit code of `ssh`/`scp`.

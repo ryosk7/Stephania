@@ -216,6 +216,29 @@ out=$(STEPHCTL_CODE=$(fresh_code) pc ssh -- echo paired-ok 2>"$w/ctl.err") || fa
 [ "$out" = paired-ok ] && grep -q "\"actor\":\"owner\",\"client_addr\":\"$cli\"" "$w/maint.log" \
   && ok "a paired computer opens maintenance with the code, audited as the owner" || fail "paired ssh output: $out"
 sleep 0.5
+
+# Observability (docs/OBSERVABILITY.md): the control plane here samples
+# /proc every second (STEPHANIA_TELEMETRY is not off) and logs events.
+for _ in $(seq 20); do
+  pc metrics >"$w/metrics.out" 2>"$w/ctl.err" && grep -q '^mem\.used_percent  *[0-9.]* %' "$w/metrics.out" && break
+  sleep 0.5
+done
+grep -q '^mem\.used_percent  *[0-9.]* %' "$w/metrics.out" && grep -q '^cpu\.percent ' "$w/metrics.out" \
+  && ok "metrics shows the current values with their units" || fail "metrics: $(cat "$w/metrics.out" "$w/ctl.err")"
+pc metrics --json 2>"$w/ctl.err" | python3 -I -c 'import json, sys; assert "mem.used_percent" in json.load(sys.stdin)["metrics"]' \
+  && ok "metrics --json prints the API response" || fail "metrics --json: $(cat "$w/ctl.err")"
+pc metrics mem.used_percent,cpu.percent --range 15m >"$w/metrics.out" 2>"$w/ctl.err" \
+  && grep -q '^mem\.used_percent  *[0-9.]* %.*[▁▂▃▄▅▆▇█]$' "$w/metrics.out" \
+  && ok "metrics <names> --range summarises the history with a sparkline" || fail "metrics history: $(cat "$w/metrics.out" "$w/ctl.err")"
+rc=0; pc metrics mem.used_percent --range 2h >/dev/null 2>"$w/ctl.err" || rc=$?
+[ "$rc" = 1 ] && grep -q "range must be one of" "$w/ctl.err" && ok "an unknown range is refused locally (exit 1)" || fail "range: exit $rc $(cat "$w/ctl.err")"
+pc activity --kind maintenance. --limit 50 >"$w/activity.out" 2>"$w/ctl.err" \
+  && grep -q ' maintenance\.window_opened  *actor=owner ' "$w/activity.out" \
+  && ok "activity lists the window the paired computer opened" || fail "activity: $(cat "$w/activity.out" "$w/ctl.err")"
+STEPHCTL_CONFIG_DIR=$w/op ctl metrics >/dev/null 2>"$w/ctl.err" && ok "an operator account reads metrics" || fail "operator metrics: $(cat "$w/ctl.err")"
+rc=0; STEPHCTL_CONFIG_DIR=$w/op ctl activity >/dev/null 2>"$w/ctl.err" || rc=$?
+[ "$rc" = 5 ] && grep -q "activity log" "$w/ctl.err" && ok "an operator account cannot read the activity log (exit 5)" || fail "operator activity: exit $rc $(cat "$w/ctl.err")"
+
 pc logout >/dev/null 2>&1 || fail "paired logout"
 rc=0; pc pair "$pairing" 2>"$w/ctl.err" || rc=$?
 [ "$rc" = 2 ] && grep -q "no longer accepts" "$w/ctl.err" && ok "logout revokes the paired token: the same pairing no longer works" || fail "revoked pairing: exit $rc $(cat "$w/ctl.err")"

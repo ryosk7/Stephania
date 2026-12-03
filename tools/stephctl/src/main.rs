@@ -10,6 +10,7 @@ mod pairing;
 mod route;
 mod sshkey;
 mod store;
+mod telemetry;
 
 use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Write};
@@ -47,6 +48,9 @@ const USAGE: &str = "usage:
   stephctl cp [--root] [--keep-window] [--code <code>] <src…> <dst>   (device:path, scp syntax)
   stephctl window [<device>] [--close | --revoke <serial>]
   stephctl forget <device>
+  stephctl metrics [<device>] [--watch] [--json]
+  stephctl metrics [<device>] <name>[,<name>…] [--range 15m|1h|6h|24h|7d|30d] [--watch] [--json]
+  stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
 
 <device> is a name from 'stephctl devices', a <host>.local name or an address.
 With one known device it can be left out.";
@@ -75,6 +79,11 @@ struct Opts {
     code: Option<String>,
     username: Option<String>,
     trust: Option<String>,
+    watch: bool,
+    json: bool,
+    range: Option<telemetry::Range>,
+    kind: Option<String>,
+    limit: Option<u16>,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -93,6 +102,11 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--code" => o.code = Some(value("--code")?),
             "--username" => o.username = Some(value("--username")?),
             "--trust" => o.trust = Some(value("--trust")?),
+            "--watch" => o.watch = true,
+            "--json" => o.json = true,
+            "--range" => o.range = Some(telemetry::Range::parse(&value("--range")?).map_err(Fail::general)?),
+            "--kind" => o.kind = Some(telemetry::kind(&value("--kind")?).map_err(Fail::general)?),
+            "--limit" => o.limit = Some(telemetry::limit(&value("--limit")?).map_err(Fail::general)?),
             s if s.starts_with("--") => return Err(Fail::general(format!("unknown option {s}\n{USAGE}"))),
             _ => o.positional.push(a.clone()),
         }
@@ -121,6 +135,8 @@ fn run(args: &[String]) -> Result<ExitCode> {
         "ssh" => ssh(one(&o)?.as_deref(), &o),
         "cp" => cp(&o),
         "window" => window(one(&o)?.as_deref(), o.close, o.revoke).map(|_| ExitCode::SUCCESS),
+        "metrics" => metrics(&o).map(|_| ExitCode::SUCCESS),
+        "activity" => activity(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
         "forget" => forget(one(&o)?.as_deref().ok_or_else(|| Fail::general("forget needs a device"))?).map(|_| ExitCode::SUCCESS),
         "-V" | "--version" | "version" => {
             println!("stephctl {}", env!("CARGO_PKG_VERSION"));
@@ -544,6 +560,90 @@ fn window(target: Option<&str>, close: bool, revoke: Option<u64>) -> Result<()> 
     Ok(())
 }
 
+/// One authenticated GET that must answer 200.
+fn read_json(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, path: &str, what: &str) -> Result<Value> {
+    let r = authed(client, device, o, s, "GET", path, None)?;
+    if r.status != 200 {
+        return Err(Fail::general(format!("{what} failed ({}: {})", r.status, r.error_code())));
+    }
+    Ok(r.body)
+}
+
+/// `metrics [<device>] [<names>]`: one argument is a known device if it
+/// names one, metric names otherwise.
+fn metrics_args(o: &Opts) -> Result<(Option<&str>, Option<Vec<String>>)> {
+    match o.positional.as_slice() {
+        [] => Ok((None, None)),
+        [one] if known(Some(one.as_str())).is_ok() => Ok((Some(one.as_str()), None)),
+        [one] => telemetry::metric_names(one).map(|names| (None, Some(names)))
+            .map_err(|e| Fail::general(format!("{one} is neither a known device nor metric names: {e}"))),
+        [device, names] => Ok((Some(device.as_str()), Some(telemetry::metric_names(names).map_err(Fail::general)?))),
+        _ => Err(Fail::general(format!("too many arguments\n{USAGE}"))),
+    }
+}
+
+/// Current values, or a summary of the history of the named metrics;
+/// with `--watch` again every 2 s until interrupted.
+fn metrics(o: &Opts) -> Result<()> {
+    let (target, names) = metrics_args(o)?;
+    if o.range.is_some() && names.is_none() {
+        return Err(Fail::general("--range needs metric names: stephctl metrics <name>[,<name>…] --range 1h"));
+    }
+    let range = o.range.unwrap_or(telemetry::Range::H1);
+    let mut device = known(target)?;
+    let (client, _) = connect(&mut device)?;
+    let mut s = session(&client, &device, o)?;
+    let tty = std::io::stdout().is_terminal();
+    loop {
+        let text = match &names {
+            None => {
+                let current = read_json(&client, &device, o, &mut s, "/api/v1/telemetry", "reading the metrics")?;
+                if o.json { format!("{current:#}\n") } else { telemetry::current(&current) }
+            }
+            Some(names) => {
+                let path = format!("/api/v1/telemetry/series?metrics={}&range={}", names.join(","), range.as_str());
+                let series = read_json(&client, &device, o, &mut s, &path, "reading the history")?;
+                if o.json {
+                    format!("{series:#}\n")
+                } else {
+                    let current = read_json(&client, &device, o, &mut s, "/api/v1/telemetry", "reading the metrics")?;
+                    telemetry::summary(&series, &current, names, range.as_str()).map_err(Fail::general)?
+                }
+            }
+        };
+        if !o.watch {
+            print!("{text}");
+            return Ok(());
+        }
+        if tty {
+            // Clear the screen and go home; piped output gets a blank line.
+            print!("\x1b[2J\x1b[H{text}");
+        } else {
+            println!("{text}");
+        }
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// The activity log, newest first (admin accounts and paired computers).
+fn activity(target: Option<&str>, o: &Opts) -> Result<()> {
+    let mut device = known(target)?;
+    let (client, _) = connect(&mut device)?;
+    let mut s = session(&client, &device, o)?;
+    let limit = o.limit.unwrap_or(100);
+    let path = match &o.kind {
+        Some(kind) => format!("/api/v1/activity?limit={limit}&kind={kind}"),
+        None => format!("/api/v1/activity?limit={limit}"),
+    };
+    let body = match read_json(&client, &device, o, &mut s, &path, "reading the activity log") {
+        Err(Fail(5, _)) => return Err(Fail(5, "this account cannot read the activity log (admins only)".into())),
+        other => other?,
+    };
+    print!("{}", if o.json { format!("{body:#}\n") } else { telemetry::activity(&body) });
+    Ok(())
+}
+
 /// A window and a certificate for one `ssh`/`scp` run.
 struct Access {
     window_id: String,
@@ -849,6 +949,20 @@ mod tests {
             assert!(parse(&args(&["--revoke", bad])).is_err(), "{bad}");
         }
         assert!(parse(&args(&["--revoke"])).is_err());
+    }
+
+    #[test]
+    fn observability_options_are_checked_before_any_request() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let o = parse(&args(&["cpu.percent", "--range", "24h", "--watch", "--json"])).ok().unwrap();
+        assert_eq!(o.range, Some(telemetry::Range::H24));
+        assert!(o.watch && o.json);
+        let o = parse(&args(&["--kind", "maintenance.", "--limit", "20"])).ok().unwrap();
+        assert_eq!((o.kind.as_deref(), o.limit), (Some("maintenance."), Some(20)));
+        let refused: [&[&str]; 5] = [&["--range", "2h"], &["--limit", "0"], &["--limit", "1001"], &["--kind", "Maint"], &["--range"]];
+        for bad in refused {
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -57,7 +57,13 @@ class EventHub
   def initialize
     @mutex = Mutex.new
     @subs = []
+    @listeners = []
   end
+
+  # Called with (event, data) for every published event, e.g. to keep the
+  # activity log (lib/telemetry.rb). A failing listener is logged and
+  # never affects delivery.
+  def on_publish(&listener) = @mutex.synchronize { @listeners << listener }
 
   def subscriber_count = @mutex.synchronize { @subs.size }
   def subscriptions = @mutex.synchronize { @subs.dup }
@@ -109,6 +115,11 @@ class EventHub
       @subs -= dropped
     end
     dropped.each(&:close)
+    @mutex.synchronize { @listeners.dup }.each do |l|
+      l.call(event, data)
+    rescue StandardError => e
+      warn "event listener: #{e.class}: #{e.message}"
+    end
     dropped.size
   end
 

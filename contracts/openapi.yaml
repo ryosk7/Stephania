@@ -706,6 +706,96 @@ paths:
       responses:
         "204": {description: Revoked (also when it already was)}
         default: {$ref: "#/components/responses/Error"}
+  /telemetry:
+    get:
+      summary: Current hardware and system metrics (latest 1 s sample)
+      description: |
+        docs/OBSERVABILITY.md. Sampled on the device every second from
+        /proc, /sys and the service cgroups; a metric whose source is
+        missing is absent, never estimated. Nothing leaves the device.
+      responses:
+        "200":
+          description: Latest sample
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [at, metrics]
+                properties:
+                  at: {type: [integer, "null"], description: Unix time of the sample; null before the first one}
+                  metrics:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [value, unit, description]
+                      properties:
+                        value: {type: number}
+                        unit: {type: [string, "null"]}
+                        description: {type: [string, "null"]}
+        default: {$ref: "#/components/responses/Error"}
+  /telemetry/series:
+    get:
+      summary: Metric history
+      description: |
+        Up to 1 h from the 1 s samples kept in RAM; longer ranges from 10 s
+        (24 h) and 60 s (30 days) averages and maxima on the data partition.
+        At most 720 points per metric.
+      parameters:
+        - {name: metrics, in: query, required: true, description: "1-16 metric names, comma separated", schema: {type: string}}
+        - {name: range, in: query, required: false, schema: {type: string, enum: [15m, 1h, 6h, 24h, 7d, 30d], default: 1h}}
+      responses:
+        "200":
+          description: Series
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [step, from, to, series, available]
+                properties:
+                  step: {type: integer, description: Seconds per point}
+                  from: {type: integer}
+                  to: {type: integer}
+                  series:
+                    type: object
+                    additionalProperties:
+                      type: array
+                      items:
+                        type: array
+                        description: "[unix time, average, maximum]"
+                        items: {type: number}
+                  available: {type: array, items: {type: string}, description: Every metric with data}
+        default: {$ref: "#/components/responses/Error"}
+  /activity:
+    get:
+      summary: Activity log, newest first (admin only)
+      description: |
+        Every event-stream event except meters (audio.levels), kept 30 days
+        (at most 20000 entries) on the data partition, also across updates
+        and rollbacks. Page with `before` (the smallest id received).
+      parameters:
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 1000, default: 100}}
+        - {name: before, in: query, required: false, schema: {type: integer}}
+        - {name: kind, in: query, required: false, description: Event name prefix, e.g. maintenance., schema: {type: string, pattern: "^[a-z_.]{1,64}$"}}
+      responses:
+        "200":
+          description: Entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, ts, kind, data]
+                      properties:
+                        id: {type: integer}
+                        ts: {type: integer}
+                        kind: {type: string}
+                        data: {type: object, additionalProperties: true}
+        default: {$ref: "#/components/responses/Error"}
   /system/update:
     get:
       summary: Whether a newer release exists, and the progress of an update

@@ -1638,6 +1638,170 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/telemetry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Current hardware and system metrics (latest 1 s sample)
+         * @description docs/OBSERVABILITY.md. Sampled on the device every second from
+         *     /proc, /sys and the service cgroups; a metric whose source is
+         *     missing is absent, never estimated. Nothing leaves the device.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Latest sample */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description Unix time of the sample; null before the first one */
+                            at: number | null;
+                            metrics: {
+                                [key: string]: {
+                                    value: number;
+                                    unit: string | null;
+                                    description: string | null;
+                                };
+                            };
+                        };
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/telemetry/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Metric history
+         * @description Up to 1 h from the 1 s samples kept in RAM; longer ranges from 10 s
+         *     (24 h) and 60 s (30 days) averages and maxima on the data partition.
+         *     At most 720 points per metric.
+         */
+        get: {
+            parameters: {
+                query: {
+                    /** @description 1-16 metric names, comma separated */
+                    metrics: string;
+                    range?: "15m" | "1h" | "6h" | "24h" | "7d" | "30d";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Series */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description Seconds per point */
+                            step: number;
+                            from: number;
+                            to: number;
+                            series: {
+                                [key: string]: number[][];
+                            };
+                            /** @description Every metric with data */
+                            available: string[];
+                        };
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Activity log, newest first (admin only)
+         * @description Every event-stream event except meters (audio.levels), kept 30 days
+         *     (at most 20000 entries) on the data partition, also across updates
+         *     and rollbacks. Page with `before` (the smallest id received).
+         */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                    before?: number;
+                    /** @description Event name prefix */
+                    kind?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Entries */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            entries: {
+                                id: number;
+                                ts: number;
+                                kind: string;
+                                data: {
+                                    [key: string]: unknown;
+                                };
+                            }[];
+                        };
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/update": {
         parameters: {
             query?: never;

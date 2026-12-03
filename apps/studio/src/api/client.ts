@@ -21,6 +21,11 @@ export type OutputStatus = components['schemas']['OutputStatus'];
 export type OutputView = paths['/output']['get']['responses']['200']['content']['application/json'];
 export type Capabilities = paths['/capabilities']['get']['responses']['200']['content']['application/json'];
 export type LanToken = components['schemas']['LanToken'];
+export type TelemetryNow = paths['/telemetry']['get']['responses']['200']['content']['application/json'];
+export type TelemetrySeries = paths['/telemetry/series']['get']['responses']['200']['content']['application/json'];
+export type TelemetryRange = NonNullable<paths['/telemetry/series']['get']['parameters']['query']['range']>;
+export type ActivityQuery = NonNullable<paths['/activity']['get']['parameters']['query']>;
+export type ActivityEntry = paths['/activity']['get']['responses']['200']['content']['application/json']['entries'][number];
 
 /**
  * How requests authenticate: a bearer token (owner/bootstrap or enrolled
@@ -75,6 +80,13 @@ export function createClient(credentials: () => Credentials, fetcher: Fetch = (i
     return data as Asset;
   }
   const id = (s: string) => encodeURIComponent(s);
+  /** `?a=1&b=2` from the defined values, or nothing. */
+  const query = (q: Record<string, string | number | undefined>) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined) p.set(k, String(v));
+    const s = p.toString();
+    return s ? '?' + s : '';
+  };
   return {
     login: (username: string, password: string) => call<Login>('/auth/session', 'POST', {username, password}),
     logout: () => call<void>('/auth/session', 'DELETE'),
@@ -119,5 +131,10 @@ export function createClient(credentials: () => Credentials, fetcher: Fetch = (i
     },
     audio: () => call<AudioOverview>('/audio'),
     saveAudio: (update: AudioUpdate) => call<AudioOverview & {applied: boolean}>('/audio', 'PUT', update),
+    telemetry: () => call<TelemetryNow>('/telemetry'),
+    telemetrySeries: (metrics: readonly string[], range: TelemetryRange) =>
+      call<TelemetrySeries>('/telemetry/series' + query({metrics: metrics.join(','), range})),
+    /** Admins only; operators get 403 forbidden_role. */
+    activity: (q: ActivityQuery = {}) => call<{entries: ActivityEntry[]}>('/activity' + query(q)),
   };
 }

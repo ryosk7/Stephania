@@ -10,6 +10,6 @@ describe('routes', () => {
   });
   it('matches the addresses the Studio has always used', () => {
     const router = createStudioRouter(createMemoryHistory({initialEntries: ['/']}));
-    for (const path of ['/studio', '/audio', '/settings']) expect(router.matchRoutes(path, {}).at(-1)?.routeId).toBe(path);
+    for (const path of ['/studio', '/audio', '/diagnostics', '/settings']) expect(router.matchRoutes(path, {}).at(-1)?.routeId).toBe(path);
   });
 });
