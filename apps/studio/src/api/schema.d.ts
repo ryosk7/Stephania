@@ -417,7 +417,10 @@ export interface paths {
          *     client_addr}), maintenance.certificate_revoked ({actor, serial}),
          *     maintenance.window_closed ({actor}, when closed
          *     through the API or by an account change), system.update_check_started /
-         *     system.update_started ({actor}), output.changed
+         *     system.update_started ({actor}), approval.requested /
+         *     approval.conflict ({id, client, client_addr, scope}),
+         *     approval.approved / approval.denied ({id, client, scope, actor}),
+         *     output.changed
          *     ({configured}; never the URL or key). Comment lines are
          *     keepalives (every 15 s). Slow consumers are disconnected. Unknown
          *     event names must be ignored.
@@ -1391,6 +1394,225 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Requests waiting and recent conflicts (admins; what Connect shows) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Open requests, oldest first */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Approval"][];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        /**
+         * Ask the owner to approve one operation (no credentials)
+         * @description docs/AUTH.md "Approvals". The computer makes a token
+         *     (`t3g_` + 64 hex), sends only its SHA-256 and waits, reading
+         *     /approvals/current with the token. Once the owner approves in
+         *     Connect the token works for the scope's routes until
+         *     expires_at_unix or DELETE /approvals/current. A request waits 120 s.
+         *     A second request while one waits refuses both (409
+         *     approval_conflict; both become state conflict).
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description The computer's name, shown in Connect */
+                        client: string;
+                        scope: components["schemas"]["ApprovalScope"];
+                        token_sha256: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Waiting for the owner */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Approval"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/approvals/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The approval of the token sent (approval tokens only, in any state) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description State */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Approval"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        /** End the approval of the token sent (the computer is done) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Ended */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/approvals/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a waiting request (admins)
+         * @description Maintenance scopes need the maintenance code (the root code for maintenance_root); other scopes take no body.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        code?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Approved */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Approval"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/approvals/{id}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deny a waiting request (admins) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Denied */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Approval"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/maintenance": {
         parameters: {
             query?: never;
@@ -1457,6 +1679,10 @@ export interface paths {
          *     on port 22, reachable from private addresses only. Loopback, IPv6
          *     link-local and the device's own addresses are refused (422).
          *     Five wrong codes lock code entry (429 with Retry-After).
+         *     With an approval token (maintenance or maintenance_root scope) send
+         *     no body: the window opens once with the code Connect sent when it
+         *     approved (root for maintenance_root); a second call answers 409
+         *     approval_used.
          */
         post: {
             parameters: {
@@ -1465,7 +1691,7 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody: {
+            requestBody?: {
                 content: {
                     "application/json": {
                         code: string;
@@ -2364,6 +2590,24 @@ export interface components {
             channels: 1 | 2;
             gain_db: number;
             muted: boolean;
+        };
+        /**
+         * @description status: GET /system/update, /telemetry, /telemetry/series, /activity.
+         *     update: GET /system/update, POST /system/update/check, POST /system/update.
+         *     maintenance, maintenance_root: the /maintenance routes (one window).
+         * @enum {string}
+         */
+        ApprovalScope: "status" | "update" | "maintenance" | "maintenance_root";
+        Approval: {
+            id: string;
+            client: string;
+            client_addr: string;
+            scope: components["schemas"]["ApprovalScope"];
+            /** @enum {string} */
+            state: "pending" | "approved" | "denied" | "conflict";
+            created_at_unix: number;
+            /** @description pending: when the request lapses; approved: when the token stops working */
+            expires_at_unix: number;
         };
         CameraCredential: {
             id: string;

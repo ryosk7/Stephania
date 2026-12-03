@@ -88,6 +88,47 @@ database restore after a rejected update cannot undo a revocation) and
 drops hashes that have left `tokens.json`. An unreadable revocation list
 refuses every enrolled token.
 
+## Approvals
+
+A computer (stephctl) keeps no credential on disk or in a keychain: there
+is nothing on it worth stealing. For each operation it asks the owner,
+who approves it in Connect with Face ID (`services/control/lib/approvals.rb`,
+`contracts/openapi.yaml` `/approvals`).
+
+1. The computer makes a random token (`t3g_` + 64 hex), kept only in
+   memory, and sends `POST /api/v1/approvals {client, scope,
+   token_sha256}` with no credentials (TLS to the pinned device CA).
+2. Connect lists `GET /api/v1/approvals` when it opens and shows "*client*
+   wants to *scope*". Approving (`POST /api/v1/approvals/{id}/approve`) or
+   denying is an admin write.
+3. The computer polls `GET /api/v1/approvals/current` with its token.
+   Once approved the token works for its scope's routes only, for one
+   hour, or until the computer ends it (`DELETE /api/v1/approvals/current`,
+   when stephctl exits).
+
+| Scope | Routes |
+|---|---|
+| `status` | `GET /system/update`, `/telemetry`, `/telemetry/series`, `/activity` |
+| `update` | `GET /system/update`, `POST /system/update/check`, `POST /system/update` |
+| `maintenance`, `maintenance_root` | the `/maintenance` routes |
+
+Rules:
+- A request waits 120 s. Only one may wait: a second request while one
+  waits refuses both (state `conflict`, Connect warns), so a machine on the
+  LAN cannot slip its request in under the owner's approval. There is no
+  code or number to compare.
+- The token is stored as SHA-256 only, in the control database, so an
+  approval for `update` outlives the device's restart into the new
+  version.
+- Maintenance: Connect sends the maintenance code (the root code for
+  `maintenance_root`) with its approval; the approval opens one window
+  with it (`POST /api/v1/maintenance/window` with no body), and
+  stephania-maint still checks the code, so control alone cannot open a
+  shell. The audit names the approval as actor `approval.<id>`; account
+  names starting with `approval.` are reserved.
+- Not covered by any scope: accounts, credentials, scenes, streaming,
+  audio, approvals of others.
+
 ## Revocations and update rollback
 
 A rejected update trial puts the pre-update control database back

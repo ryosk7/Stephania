@@ -20,7 +20,7 @@ module Accounts
   # Names the maintenance audit uses for other identities (the enrolled
   # owner, the device's own services and logins, docs/MAINTENANCE.md):
   # an account with one of them could not be told apart in the audit log
-  # or in certificate key IDs.
+  # or in certificate key IDs. Phone approvals act as "approval.<id>".
   RESERVED_USERNAMES = %w[owner root maint maint-root steph stephania stephania-maint stephania-control unknown].freeze
   MIN_PASSWORD = 10
   MAX_PASSWORD = 256
@@ -34,7 +34,7 @@ module Accounts
 
   module_function
 
-  def reserved_username?(name) = RESERVED_USERNAMES.include?(name)
+  def reserved_username?(name) = RESERVED_USERNAMES.include?(name) || name.start_with?("approval.")
 
   def hash_password(password)
     salt = SecureRandom.random_bytes(16)

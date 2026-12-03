@@ -23,6 +23,7 @@ require_relative "lib/body_limit"
 require_relative "lib/system_update"
 require_relative "lib/telemetry"
 require_relative "lib/revocations"
+require_relative "lib/approvals"
 
 # Stephania management plane. Contract: contracts/openapi.yaml.
 #
@@ -41,11 +42,13 @@ class Control < Sinatra::Base
   MAX_CAMERA_TTL = 86_400
   MAX_CAMERA_CREDENTIALS = 8
   LOGIN_ROUTE = %w[POST /api/v1/auth/session].freeze
+  # A computer asks for an approval without credentials (docs/AUTH.md "Approvals").
+  APPROVAL_REQUEST_ROUTE = %w[POST /api/v1/approvals].freeze
   # Operator role (docs/AUTH.md): run the show, change nothing structural.
   # Reads are allowed except accounts and credentials.
   OPERATOR_WRITES = [%w[POST /api/v1/stream/start], %w[POST /api/v1/stream/stop], %w[POST /api/v1/program/transition],
     %w[PUT /api/v1/audio], %w[DELETE /api/v1/auth/session], %w[PUT /api/v1/auth/password]].freeze
-  ADMIN_ONLY_READS = %r{\A/api/v1/(users|credentials|maintenance|activity)(/|\z)}
+  ADMIN_ONLY_READS = %r{\A/api/v1/(users|credentials|maintenance|activity|approvals)(/|\z)}
   MAX_SCENES = 128
   # Puma sets HTTPS for requests that arrived on its ssl_bind listener (a
   # header cannot set it: headers arrive as HTTP_*).
@@ -333,6 +336,15 @@ class Control < Sinatra::Base
       json_reply(updates.status, 202)
     end
 
+    def decide_approval(id, approve:, code:)
+      result, row = Approvals.decide(settings.db, id, approve: approve, code: code, now: Time.now.to_i)
+      fail_with 404, "not_found", "no such request, or it expired" if result == :not_found
+      fail_with 409, "not_pending", "this request is #{row[:state]}" if result == :not_pending
+      settings.events.publish(approve ? "approval.approved" : "approval.denied",
+        {id: row[:id], client: row[:client], scope: row[:scope], actor: maint_actor_or_owner})
+      json_reply(Approvals.public_json(row))
+    end
+
     def maint_call(method, params)
       settings.maint.call(method, params, request_id: request_id)
     rescue EngineClient::RemoteError => e
@@ -349,6 +361,8 @@ class Control < Sinatra::Base
     # account with a reserved name (created before names were reserved)
     # would be indistinguishable from those, so it gets no maintenance.
     def maint_actor
+      return Approvals.actor(@approval) if @approval
+
       name = @principal[:username]
       return "owner" unless name
       if Accounts.reserved_username?(name)
@@ -367,7 +381,7 @@ class Control < Sinatra::Base
       nil
     end
 
-    def maint_actor_or_owner = @principal[:username] || "owner"
+    def maint_actor_or_owner = @approval ? Approvals.actor(@approval) : (@principal[:username] || "owner")
 
     # The TCP peer itself, never X-Forwarded-For: certificates are bound to
     # this address (source-address), and there is no proxy in front.
@@ -524,9 +538,9 @@ class Control < Sinatra::Base
 
   before "/api/*" do
     content_type :json
-    # Login is the one unauthenticated API call (host/origin checks above
-    # still apply, so on the LAN it is TLS-only).
-    next if route?(*LOGIN_ROUTE)
+    # Login and asking for an approval are the unauthenticated API calls
+    # (host/origin checks above still apply, so on the LAN they are TLS-only).
+    next if route?(*LOGIN_ROUTE) || route?(*APPROVAL_REQUEST_ROUTE)
 
     token = settings.token
     env_token = token.is_a?(String) && token.bytesize >= 32
@@ -546,8 +560,11 @@ class Control < Sinatra::Base
     @lan_token = (!local && bearer && settings.lan&.issued_token(supplied)) || nil
     owner = local || @lan_token
     @camera = !owner && bearer && camera_credential(supplied)
+    @approval = (!owner && !@camera && bearer && Approvals.lookup(settings.db, supplied, Time.now.to_i)) || nil
     if owner
       @principal = {kind: "owner", role: "admin"}
+    elsif @approval
+      @principal = {kind: "approval", role: "approval"}
     elsif !bearer && (found = Accounts.lookup_session(settings.db, request.cookies[Accounts::COOKIE]))
       session, user = found
       # Cookie sessions need the CSRF token on every state-changing call,
@@ -565,6 +582,11 @@ class Control < Sinatra::Base
     # Camera role: media session only (§26).
     if @camera && CAMERA_ROUTES.none? { |verb, path| route?(verb, path) }
       fail_with 403, "forbidden_role", "camera credentials only allow the camera session"
+    end
+    # Approval role: its scope's routes once approved; before that only its
+    # own state.
+    if @approval && !Approvals.allowed?(@approval, request.request_method, matched_route.to_s)
+      fail_with 403, "forbidden_role", @approval[:state] == "approved" ? "this approval does not cover this operation" : "not approved"
     end
     if @principal && @principal[:role] == "operator"
       allowed = if %w[GET HEAD].include?(request.request_method)
@@ -1268,6 +1290,73 @@ class Control < Sinatra::Base
     start_system_update("install")
   end
 
+  # --- Approvals (docs/AUTH.md "Approvals") --------------------------------
+
+  # A computer asks for one operation. No credentials: it sends the SHA-256
+  # of a token it made; the token works once the owner approves in Connect.
+  post "/api/v1/approvals" do
+    input = read_json
+    unless input.is_a?(Hash) && input.keys.sort == %w[client scope token_sha256] && input["client"].is_a?(String) &&
+        input["client"].match?(Approvals::CLIENT) && Approvals::SCOPES.key?(input["scope"]) &&
+        input["token_sha256"].is_a?(String) && input["token_sha256"].match?(/\A[0-9a-f]{64}\z/)
+      fail_with 422, "invalid_request", "body must be {client: 1..64 printable, scope: #{Approvals::SCOPES.keys.join("|")}, token_sha256: 64 hex}"
+    end
+    result, row = Approvals.request(settings.db, client: input["client"], client_addr: client_addr, scope: input["scope"],
+      token_sha256: input["token_sha256"], now: Time.now.to_i)
+    fail_with 409, "duplicate_token", "make a new token for every request" if result == :duplicate
+    settings.events.publish(result == :conflict ? "approval.conflict" : "approval.requested",
+      {id: row[:id], client: row[:client], client_addr: row[:client_addr], scope: row[:scope]})
+    if result == :conflict
+      fail_with 409, "approval_conflict", "another request was waiting on this device; both were refused. Ask again"
+    end
+    json_reply(Approvals.public_json(row), 201)
+  end
+
+  # The computer's own approval, read with its token while it waits.
+  get "/api/v1/approvals/current" do
+    fail_with 404, "not_found", "only an approval token has a current approval" unless @approval
+    json_reply(Approvals.public_json(@approval))
+  end
+
+  # The computer is done (stephctl exits): the token stops working.
+  delete "/api/v1/approvals/current" do
+    fail_with 404, "not_found", "only an approval token has a current approval" unless @approval
+    Approvals.finish(settings.db, @approval[:id])
+    status 204
+    ""
+  end
+
+  # What Connect shows: requests waiting, and conflicts to warn about.
+  # Admins only (ADMIN_ONLY_READS); approving is an admin write.
+  get "/api/v1/approvals" do
+    json_reply(Approvals.open(settings.db, Time.now.to_i).map { |r| Approvals.public_json(r) })
+  end
+
+  # Maintenance scopes need the code (the root code for maintenance_root)
+  # Connect shows after Face ID; stephania-maint checks it when the window
+  # opens.
+  post "/api/v1/approvals/:id/approve" do
+    fail_with 403, "forbidden_role", "only an admin may approve" if @approval
+    id = params[:id]
+    fail_with 400, "invalid_id", "approval id must be 8 hex digits" unless id.match?(/\A[0-9a-f]{8}\z/)
+    input = request.content_length.to_i.zero? ? {} : read_json
+    unless input.is_a?(Hash) && (input.keys - %w[code]).empty? && (input["code"].nil? || (input["code"].is_a?(String) && input["code"].match?(/\A[0-9]{6}\z/)))
+      fail_with 422, "invalid_request", "body must be {} or {code: 6 digits}"
+    end
+    row = settings.db[:approvals].where(id: id).first
+    if row && Approvals::MAINTENANCE_SCOPES.include?(row[:scope]) != !input["code"].nil?
+      fail_with 422, "invalid_request", Approvals::MAINTENANCE_SCOPES.include?(row[:scope]) ? "a maintenance approval needs the code" : "only maintenance approvals take a code"
+    end
+    decide_approval(id, approve: true, code: input["code"])
+  end
+
+  post "/api/v1/approvals/:id/deny" do
+    fail_with 403, "forbidden_role", "only an admin may deny" if @approval
+    id = params[:id]
+    fail_with 400, "invalid_id", "approval id must be 8 hex digits" unless id.match?(/\A[0-9a-f]{8}\z/)
+    decide_approval(id, approve: false, code: nil)
+  end
+
   # Maintenance SSH (docs/MAINTENANCE.md). Admins only; control relays to
   # stephania-maint, which checks the code and holds the CAs.
   # Only the window's opener sees its id: certificates are issued to the
@@ -1283,13 +1372,24 @@ class Control < Sinatra::Base
 
   # A root window (`root: true`) needs the root code Connect shows apart
   # from the normal one; stephania-maint checks which code it is.
+  # An approval (docs/AUTH.md "Approvals") sends no body: it opens one
+  # window with the code Connect sent when it approved, root for the root
+  # scope only.
   post "/api/v1/maintenance/window" do
-    input = read_json
-    unless input.is_a?(Hash) && (input.keys - %w[code root]).empty? && input["code"].is_a?(String) &&
-        input["code"].match?(/\A[0-9]{6}\z/) && [nil, true, false].include?(input["root"])
-      fail_with 422, "invalid_request", "body must be {code: 6 digits, root?: boolean}"
+    if @approval
+      code = Approvals.take_code(settings.db, @approval[:id])
+      fail_with 409, "approval_used", "this approval already opened a window; ask again" unless code
+      root = Approvals.root?(@approval)
+    else
+      input = read_json
+      unless input.is_a?(Hash) && (input.keys - %w[code root]).empty? && input["code"].is_a?(String) &&
+          input["code"].match?(/\A[0-9]{6}\z/) && [nil, true, false].include?(input["root"])
+        fail_with 422, "invalid_request", "body must be {code: 6 digits, root?: boolean}"
+      end
+      code = input["code"]
+      root = input["root"] == true
     end
-    window = maint_call("window.open", {actor: maint_actor, client_addr: client_addr, code: input["code"], root: input["root"] == true})
+    window = maint_call("window.open", {actor: maint_actor, client_addr: client_addr, code: code, root: root})
     settings.events.publish(window["root"] ? "maintenance.root_window_opened" : "maintenance.window_opened",
       {actor: window["actor"], expires_at: window["expires_at"], root: window["root"]})
     json_reply(window.slice("window_id", "expires_at", "sessions_end_at", "root", "user"), 201)
