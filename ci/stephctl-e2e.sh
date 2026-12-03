@@ -38,7 +38,7 @@ free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0)
 port=$(free_port); loop=$(free_port); sshport=$(free_port)
 fail() {
   echo "FAIL $*" >&2
-  for f in "$w"/*.log; do echo "--- $f" >&2; tail -30 "$f" >&2; done
+  for f in "$w"/*.log "$w"/ctl.err; do [ -f "$f" ] && { echo "--- $f" >&2; tail -30 "$f" >&2; }; done
   exit 1
 }
 ok() { echo "PASS $*"; pass=$((pass + 1)); }
