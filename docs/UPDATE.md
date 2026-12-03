@@ -118,7 +118,8 @@ these two units (`systemd/stephania-control.polkit.rules`); they run as
 trial. The API is `GET /api/v1/system/update` (state, for any account) and
 `POST /api/v1/system/update/check` / `POST /api/v1/system/update` (admins,
 including the owner token Connect holds), `contracts/openapi.yaml`.
-Stephania Connect shows "Update to <version>" on the device screen; Studio
+Stephania Connect has a Software update screen on every device (it looks
+for a newer release each time it opens); Studio
 and `stephctl update` use the same API.
 
 Tested by `ci/update-fetch-test.sh` (decisions, download, refusal,

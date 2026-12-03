@@ -12,9 +12,7 @@ import {
 } from '@/shared/ui';
 import {RenameSheet} from './rename-sheet';
 import {SceneThumbnail} from './scene-thumbnail';
-import {updateCard, type UpdateCard} from './update';
 import {useControl} from './use-control';
-import {useUpdate} from './use-update';
 
 export function ControlScreen({deviceId}: {deviceId: string}) {
   const handle = useDeviceClient(deviceId);
@@ -27,7 +25,6 @@ export function ControlScreen({deviceId}: {deviceId: string}) {
 
 function Control({deviceId, name: initialName, host, client}: {deviceId: string; name: string; host: string; client: DeviceClient}) {
   const {status, scenes, audio, error, pending, run} = useControl(client);
-  const updates = useUpdate(client);
   const [fade, setFade] = useState(true);
   const [name, setName] = useState(initialName);
   const [renaming, setRenaming] = useState(false);
@@ -49,6 +46,7 @@ function Control({deviceId, name: initialName, host, client}: {deviceId: string;
         <IconButton icon="desktop" label="Open the Studio on a PC" onPress={() => router.push({pathname: '/device/[id]/pc', params: {id: deviceId}})} />
         <IconButton icon="wifi" label="Wi-Fi network" onPress={() => router.push({pathname: '/device/[id]/wifi', params: {id: deviceId}})} />
         <IconButton icon="maintenance" label="Maintenance code" onPress={() => router.push({pathname: '/device/[id]/maintenance', params: {id: deviceId}})} />
+        <IconButton icon="update" label="Software update" onPress={() => router.push({pathname: '/device/[id]/update', params: {id: deviceId}})} />
       </>} />}
       footer={streaming
         ? <DestructiveButton title="Stop" icon="stop" accessibilityLabel="Stop stream" busy={pending === 'stream'} onPress={() => setConfirmStop(true)} />
@@ -65,8 +63,6 @@ function Control({deviceId, name: initialName, host, client}: {deviceId: string;
         </View>
       </View>
       {error !== '' && <Notice tone="warning">{error}</Notice>}
-      <UpdateNotice card={updateCard(updates.update, streaming)} streaming={streaming} busy={updates.starting}
-        error={updates.error} onInstall={() => void updates.install()} />
 
       <View className="gap-2.5">
         <SectionHeading icon="layouts" label="Layouts" aside={
@@ -136,37 +132,5 @@ function LayoutTile({scene, onAir, disabled, onPress}: {scene: StoredScene; onAi
       </View>
       <Headline numberOfLines={2} className="px-0.5 font-inter-medium text-label">{scene.document.name}</Headline>
     </Pressable>
-  );
-}
-
-/**
- * A newer release, or an update under way (docs/UPDATE.md). Shown only when
- * there is something to do; the device downloads and installs by itself.
- */
-function UpdateNotice({card, streaming, busy, error, onInstall}: {
-  card: UpdateCard | null; streaming: boolean; busy: boolean; error: string; onInstall: () => void;
-}) {
-  if (!card) return null;
-  return (
-    <Card outlined={card.kind === 'failed' ? 'warning' : undefined}>
-      <View className="flex-row items-center gap-3" accessible accessibilityLabel={`${card.title}. ${card.detail}`}>
-        <ListIcon icon={card.kind === 'failed' ? 'warning' : 'update'} />
-        <View className="flex-1 gap-0.5">
-          <Headline>{card.title}</Headline>
-          <Footnote tone="secondary">{card.detail}</Footnote>
-        </View>
-      </View>
-      {card.kind === 'progress' && card.fraction !== null && (
-        <View className="h-1.5 overflow-hidden rounded-full bg-fill" accessibilityRole="progressbar"
-          accessibilityValue={{min: 0, max: 100, now: Math.round(card.fraction * 100)}}>
-          <View className="h-full rounded-full bg-text" style={{width: `${Math.round(card.fraction * 100)}%`}} />
-        </View>
-      )}
-      {error !== '' && <Footnote tone="warning">{error}</Footnote>}
-      {card.kind !== 'progress' && (
-        <SecondaryButton title={card.kind === 'failed' ? 'Try again' : 'Update'} icon="update" busy={busy} disabled={streaming}
-          accessibilityLabel={card.kind === 'failed' ? 'Try the update again' : card.title} onPress={onInstall} />
-      )}
-    </Card>
   );
 }
