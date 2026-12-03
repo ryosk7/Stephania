@@ -1784,7 +1784,9 @@ export interface paths {
                                 id: number;
                                 ts: number;
                                 kind: string;
-                                data: Record<string, never>;
+                                data: {
+                                    [key: string]: unknown;
+                                };
                             }[];
                         };
                     };

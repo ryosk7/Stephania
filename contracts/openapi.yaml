@@ -794,7 +794,7 @@ paths:
                         id: {type: integer}
                         ts: {type: integer}
                         kind: {type: string}
-                        data: {type: object}
+                        data: {type: object, additionalProperties: true}
         default: {$ref: "#/components/responses/Error"}
   /system/update:
     get:

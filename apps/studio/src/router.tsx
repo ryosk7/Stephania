@@ -4,6 +4,7 @@
 import {Navigate, createHashHistory, createRootRoute, createRoute, createRouter, type RouterHistory} from '@tanstack/react-router';
 import {AudioPanel} from './audio';
 import {Dashboard} from './dashboard';
+import {Diagnostics} from './diagnostics';
 import {Settings} from './settings';
 import {Shell} from './shell';
 import {Studio} from './studio';
@@ -20,12 +21,13 @@ const audio = createRoute({getParentRoute: () => rootRoute, path: '/audio', comp
   const {api, live, onMessage} = useStudio();
   return <AudioPanel api={api} levels={live.audio} onMessage={onMessage}/>;
 }});
+const diagnostics = createRoute({getParentRoute: () => rootRoute, path: '/diagnostics', component: Diagnostics});
 const settings = createRoute({getParentRoute: () => rootRoute, path: '/settings', component: function SettingsPage() {
   const {api, me, onMessage} = useStudio();
   return <Settings api={api} me={me} onMessage={onMessage}/>;
 }});
 
-export const routeTree = rootRoute.addChildren([dashboard, studio, audio, settings]);
+export const routeTree = rootRoute.addChildren([dashboard, studio, audio, diagnostics, settings]);
 
 export function createStudioRouter(history: RouterHistory = createHashHistory()) {
   return createRouter({routeTree, history});

@@ -46,6 +46,20 @@ describe('api client', () => {
       {url: '/api/v1/credentials/lan-tokens?keep_current=true', method: 'DELETE'},
     ]);
   });
+  it('builds telemetry and activity queries, leaving out unset values', async () => {
+    const urls: string[] = [];
+    const c = createClient(() => ({token: 't'}), async u => { urls.push(u); return respond(200, {entries: []})(); });
+    await c.telemetrySeries(['cpu.percent', 'net.wlan0.rx_bps'], '6h');
+    await c.activity();
+    await c.activity({limit: 50, before: 120, kind: 'stream.'});
+    await c.activity({limit: 50, kind: undefined});
+    expect(urls).toEqual([
+      '/api/v1/telemetry/series?metrics=cpu.percent%2Cnet.wlan0.rx_bps&range=6h',
+      '/api/v1/activity',
+      '/api/v1/activity?limit=50&before=120&kind=stream.',
+      '/api/v1/activity?limit=50',
+    ]);
+  });
   it('escapes ids', async () => {
     let url = '';
     await createClient(() => ({token: 't'}), async u => { url = u; return respond(200, [])(); }).revisions('a/b');
