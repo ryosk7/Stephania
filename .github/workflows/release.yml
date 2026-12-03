@@ -142,6 +142,21 @@ jobs:
         run: |
           install -d -m 0755 "$RUNNER_TEMP/keys"
           cp os/release/keys/release-signing.pub os/release/keys/rauc-ca.pem "$RUNNER_TEMP/keys/"
+      # Image tools and the Studio build run in the background while Rust
+      # builds (same job, no keys here); "Wait for background work" joins
+      # them before anything uses their output. No `cache:` input: setup-node
+      # v4 then restores no npm cache, which other workflows could have written.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4.4.0 # zizmor: ignore[cache-poisoning]
+        with:
+          node-version: '22'
+      - name: Start image tools and Studio (background)
+        run: |
+          bg="$RUNNER_TEMP/bg"; mkdir -p "$bg"
+          ( { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && sudo apt-get update -qq &&
+              sudo apt-get install -y -qq gnupg curl mmdebstrap squashfs-tools dosfstools mtools fdisk e2fsprogs zip unzip cpio rauc xz-utils &&
+              docker run --rm debian:trixie cat /usr/share/keyrings/debian-archive-keyring.gpg >"$RUNNER_TEMP/debian-archive-keyring.gpg"
+            } >"$bg/apt.log" 2>&1; echo $? >"$bg/apt.status" ) &
+          ( cd apps/studio && { npm ci --no-audit --no-fund && npm run build; } >"$bg/studio.log" 2>&1; echo $? >"$bg/studio.status" ) &
       - uses: ./.github/actions/cached-build
         with:
           profile: arm64-image
@@ -149,18 +164,14 @@ jobs:
           cache: none
           local-image: 'true'
           command: cargo build --release --locked --bin stephania --bin stephania-provision --bin stephania-pki --bin stephania-bootctl --bin stephania-maint --bin steph && cargo build --release --locked -p stephania-phone -p stephania-ble
-      # No `cache:` input: setup-node v4 then restores no npm cache, which
-      # other workflows could have written.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4.4.0 # zizmor: ignore[cache-poisoning]
-        with:
-          node-version: '22'
-      - name: Build Studio
-        working-directory: apps/studio
-        run: npm ci --no-audit --no-fund && npm run build
-      - run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && sudo apt-get update -qq
-          sudo apt-get install -y -qq gnupg curl mmdebstrap squashfs-tools dosfstools mtools fdisk e2fsprogs zip unzip cpio rauc xz-utils >/dev/null
-          docker run --rm debian:trixie cat /usr/share/keyrings/debian-archive-keyring.gpg >"$RUNNER_TEMP/debian-archive-keyring.gpg"
+      - name: Wait for background work
+        run: |
+          bg="$RUNNER_TEMP/bg"
+          for _ in $(seq 1 900); do [ -f "$bg/apt.status" ] && [ -f "$bg/studio.status" ] && break; sleep 1; done
+          for t in apt studio; do
+            [ "$(cat "$bg/$t.status" 2>/dev/null)" = 0 ] || { tail -60 "$bg/$t.log"; echo "::error::background $t failed"; exit 1; }
+          done
+          tail -3 "$bg/studio.log"
           echo "STEPHANIA_IMAGE_DEBIAN_KEYRING=$RUNNER_TEMP/debian-archive-keyring.gpg" >>"$GITHUB_ENV"
       - name: Pi image
         run: |
@@ -177,7 +188,9 @@ jobs:
         run: |
           # The card tree was written as root (vmlinuz may be 0600).
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/installer"
-          env STEPHANIA_RELEASE_VERSION="$RELEASE_VERSION" SOURCE_DATE_EPOCH="$RELEASE_EPOCH" \
+          # xz -6 instead of -9 for the raw recovery image: same format and
+          # tools, about a third of the time, a few percent larger.
+          env STEPHANIA_RELEASE_VERSION="$RELEASE_VERSION" SOURCE_DATE_EPOCH="$RELEASE_EPOCH" STEPHANIA_RELEASE_XZ_LEVEL=6 \
             os/release/stage.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/installer" "$RUNNER_TEMP/stage"
           echo "digest=$(sha256sum "$RUNNER_TEMP/stage/STAGE.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -261,10 +274,13 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
-      - name: Signing tools
+      # Installed while the stage downloads; "Signing tools ready" waits for
+      # it, so no package manager runs once the keys exist.
+      - name: Signing tools (background)
         run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends rauc squashfs-tools mtools zip unzip cpio xz-utils >/dev/null
+          ( { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && sudo apt-get update -qq &&
+              sudo apt-get install -y -qq --no-install-recommends rauc squashfs-tools mtools zip unzip cpio xz-utils
+            } >"$RUNNER_TEMP/apt.log" 2>&1; echo $? >"$RUNNER_TEMP/apt.status" ) &
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-stage
@@ -274,6 +290,12 @@ jobs:
           pattern: stephctl-*
           merge-multiple: true
           path: ${{ runner.temp }}/stephctl
+      - name: Signing tools ready
+        run: |
+          for _ in $(seq 1 600); do [ -f "$RUNNER_TEMP/apt.status" ] && break; sleep 1; done
+          [ "$(cat "$RUNNER_TEMP/apt.status" 2>/dev/null)" = 0 ] || { tail -40 "$RUNNER_TEMP/apt.log"; echo "::error::installing the signing tools failed"; exit 1; }
+          # Nothing may still be installing when the keys are written.
+          ! pgrep -x apt-get >/dev/null && ! pgrep -x dpkg >/dev/null
       - name: Check the stephctl archives
         run: |
           want=$(for t in x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz aarch64-apple-darwin.tar.gz x86_64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip; do
