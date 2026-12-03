@@ -68,6 +68,8 @@ def problems(body: str) -> list:
     criteria = bullets(s.get("Acceptance criteria", ""))
     if "Acceptance criteria" in s and not criteria:
         errs.append("Acceptance criteria needs at least one bullet")
+    # Inline code names the markers without using them (e.g. `unverified:`).
+    criteria = [re.sub(r"`[^`]*`", "", c) for c in criteria]
     for c in criteria:
         if not CHECKED.search(c):
             errs.append(f"acceptance criterion without 'verified by:' or 'unverified:': {c[:80]}")
@@ -117,6 +119,9 @@ def self_test() -> int:
          ["at least one bullet"]),
         (GOOD.replace("- [A2] runs on a Pi — unverified: no device in CI\n", "").replace("Partially Verified", "Verified"), []),
         ("", ["missing section '## Summary'"]),
+        # Markers quoted as inline code are not markers.
+        (GOOD.replace("- [A2] runs on a Pi — unverified: no device in CI\n", "- [A2] names `unverified:` — verified by: t\n").replace("Partially Verified", "Verified"), []),
+        (GOOD.replace("— verified by: services/control/test/x_test.rb", "`verified by: x`"), ["without 'verified by:'"]),
         # A multi-line bullet keeps its "verified by" from the next line.
         (GOOD.replace("the device answers 202 — verified by:", "the device answers 202\n  verified by:"), []),
     ]
