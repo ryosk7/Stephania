@@ -21,6 +21,7 @@ require_relative "lib/output_store"
 require_relative "lib/stream_intent"
 require_relative "lib/body_limit"
 require_relative "lib/system_update"
+require_relative "lib/telemetry"
 require_relative "lib/revocations"
 
 # Stephania management plane. Contract: contracts/openapi.yaml.
@@ -44,7 +45,7 @@ class Control < Sinatra::Base
   # Reads are allowed except accounts and credentials.
   OPERATOR_WRITES = [%w[POST /api/v1/stream/start], %w[POST /api/v1/stream/stop], %w[POST /api/v1/program/transition],
     %w[PUT /api/v1/audio], %w[DELETE /api/v1/auth/session], %w[PUT /api/v1/auth/password]].freeze
-  ADMIN_ONLY_READS = %r{\A/api/v1/(users|credentials|maintenance)(/|\z)}
+  ADMIN_ONLY_READS = %r{\A/api/v1/(users|credentials|maintenance|activity)(/|\z)}
   MAX_SCENES = 128
   # Puma sets HTTPS for requests that arrived on its ssl_bind listener (a
   # header cannot set it: headers arrive as HTTP_*).
@@ -87,7 +88,7 @@ class Control < Sinatra::Base
   # HTTP 500 in the first foundation CI run.
   class << self
     attr_accessor :db, :token, :engine, :events, :poller, :levels, :lan, :phone, :maint, :assets_dir
-    attr_accessor :system_update
+    attr_accessor :system_update, :telemetry, :sampler
     attr_writer :throttle, :login_gate
     # Stream destination (OutputStore); see the /api/v1/output routes.
     attr_accessor :stream_output
@@ -142,6 +143,18 @@ class Control < Sinatra::Base
       configure_storage(env.fetch("STEPHANIA_CONTROL_DB", ":memory:"))
       self.stream_output = OutputStore.new(OutputStore.path_from_env(env))
       configure_events(interval: Float(env.fetch("STEPHANIA_CONTROL_POLL_SECONDS", "1.0")))
+      configure_telemetry(beside_db(env.fetch("STEPHANIA_CONTROL_DB", ":memory:"), "telemetry.db"))
+      self.sampler = Telemetry::Sampler.new(Telemetry::Probe.new(data_path: env.fetch("STEPHANIA_DATA_PATH", "/data")), telemetry).start unless env["STEPHANIA_TELEMETRY"] == "off"
+    end
+
+    # Metrics and the activity log (lib/telemetry.rb). The activity log
+    # follows the event hub, so call this after configure_events.
+    def configure_telemetry(path)
+      self.telemetry = Telemetry::Store.new(path)
+      store = telemetry
+      events.on_publish do |event, data|
+        store.record(Time.now.to_i, event, data) unless Telemetry::NOT_ACTIVITY.include?(event)
+      end
     end
 
     # The poller reads `Control.engine` on every tick, so tests that swap
@@ -1205,6 +1218,37 @@ class Control < Sinatra::Base
     AudioSettings.save(db, merged)
     settings.events.publish("audio.configured", {inputs: merged.values})
     json_reply({stored: merged.values, engine: applied, applied: !applied.nil?})
+  end
+
+  # Observability (docs/OBSERVABILITY.md): metrics for every signed-in
+  # account; the activity log (who did what, from where) for admins only.
+  get "/api/v1/telemetry" do
+    ts, values = settings.telemetry.latest
+    metrics = (values || {}).to_h do |name, value|
+      unit, description = Telemetry.describe(name)
+      [name, {value: value, unit: unit, description: description}]
+    end
+    json_reply({at: ts, metrics: metrics})
+  end
+
+  get "/api/v1/telemetry/series" do
+    names = params["metrics"].to_s.split(",")
+    range = params["range"] || "1h"
+    unless !names.empty? && names.size <= 16 && names.all? { |n| n.match?(Telemetry::NAME) } && Telemetry::Store::RANGES.key?(range)
+      fail_with 422, "invalid_request", "metrics=<1-16 names, comma separated>&range=#{Telemetry::Store::RANGES.keys.join("|")}"
+    end
+    json_reply(settings.telemetry.series(names, range, Time.now.to_i).merge(available: settings.telemetry.known_metrics))
+  end
+
+  get "/api/v1/activity" do
+    limit = (params["limit"] || "100").to_s
+    before = params["before"]&.to_s
+    kind = params["kind"]&.to_s
+    unless limit.match?(/\A\d{1,4}\z/) && (1..1000).cover?(limit.to_i) && (before.nil? || before.match?(/\A\d{1,12}\z/)) &&
+        (kind.nil? || kind.match?(/\A[a-z_.]{1,64}\z/))
+      fail_with 422, "invalid_request", "limit=1..1000, before=<id>, kind=<event name prefix>"
+    end
+    json_reply({entries: settings.telemetry.activity(limit: limit.to_i, before: before&.to_i, kind: kind)})
   end
 
   # Updating from the network (docs/UPDATE.md): the device downloads the

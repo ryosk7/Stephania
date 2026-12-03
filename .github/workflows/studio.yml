@@ -101,6 +101,7 @@ jobs:
           bundle exec ruby test/output_test.rb
           bundle exec ruby test/stream_intent_test.rb
           bundle exec ruby test/system_update_test.rb
+          bundle exec ruby test/telemetry_test.rb
       - name: Server-Sent Events through real Puma
         working-directory: services/control
         env:
