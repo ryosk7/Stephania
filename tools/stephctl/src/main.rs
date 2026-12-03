@@ -5,6 +5,7 @@
 //! 6-digit code from Stephania Connect, has a fresh Ed25519 key certified
 //! for a few minutes, and runs the system `ssh`/`scp` with it.
 mod api;
+mod device;
 mod discover;
 mod pairing;
 mod route;
@@ -51,6 +52,8 @@ const USAGE: &str = "usage:
   stephctl metrics [<device>] [--watch] [--json]
   stephctl metrics [<device>] <name>[,<name>…] [--range 15m|1h|6h|24h|7d|30d] [--watch] [--json]
   stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
+  stephctl device status [<device>]
+  stephctl device update [<device>] [--check] [--no-wait]   (the device's software, not stephctl)
 
 <device> is a name from 'stephctl devices', a <host>.local name or an address.
 With one known device it can be left out.";
@@ -84,6 +87,8 @@ struct Opts {
     range: Option<telemetry::Range>,
     kind: Option<String>,
     limit: Option<u16>,
+    check: bool,
+    no_wait: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -103,6 +108,8 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--username" => o.username = Some(value("--username")?),
             "--trust" => o.trust = Some(value("--trust")?),
             "--watch" => o.watch = true,
+            "--check" => o.check = true,
+            "--no-wait" => o.no_wait = true,
             "--json" => o.json = true,
             "--range" => o.range = Some(telemetry::Range::parse(&value("--range")?).map_err(Fail::general)?),
             "--kind" => o.kind = Some(telemetry::kind(&value("--kind")?).map_err(Fail::general)?),
@@ -137,6 +144,7 @@ fn run(args: &[String]) -> Result<ExitCode> {
         "window" => window(one(&o)?.as_deref(), o.close, o.revoke).map(|_| ExitCode::SUCCESS),
         "metrics" => metrics(&o).map(|_| ExitCode::SUCCESS),
         "activity" => activity(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
+        "device" => device_cmd(&o).map(|_| ExitCode::SUCCESS),
         "forget" => forget(one(&o)?.as_deref().ok_or_else(|| Fail::general("forget needs a device"))?).map(|_| ExitCode::SUCCESS),
         "-V" | "--version" | "version" => {
             println!("stephctl {}", env!("CARGO_PKG_VERSION"));
@@ -642,6 +650,79 @@ fn activity(target: Option<&str>, o: &Opts) -> Result<()> {
     };
     print!("{}", if o.json { format!("{body:#}\n") } else { telemetry::activity(&body) });
     Ok(())
+}
+
+/// `device status|update`: the device's software (docs/UPDATE.md).
+fn device_cmd(o: &Opts) -> Result<()> {
+    let (sub, target) = match o.positional.as_slice() {
+        [sub] => (sub.as_str(), None),
+        [sub, target] => (sub.as_str(), Some(target.as_str())),
+        _ => return Err(Fail::general(format!("device needs status or update\n{USAGE}"))),
+    };
+    if !matches!(sub, "status" | "update") {
+        return Err(Fail::general(format!("unknown device command {sub}\n{USAGE}")));
+    }
+    if sub == "status" && (o.check || o.no_wait) {
+        return Err(Fail::general("--check and --no-wait belong to 'stephctl device update'"));
+    }
+    let mut device = known(target)?;
+    let (client, _) = connect(&mut device)?;
+    let mut s = session(&client, &device, o)?;
+    let state = |client: &api::Client, s: &mut Session| read_json(client, &device, o, s, "/api/v1/system/update", "reading the update state");
+    if sub == "status" {
+        println!("{}", device::line(&state(&client, &mut s)?));
+        return Ok(());
+    }
+    let path = if o.check { "/api/v1/system/update/check" } else { "/api/v1/system/update" };
+    let r = match authed(&client, &device, o, &mut s, "POST", path, None) {
+        Err(Fail(5, _)) => return Err(Fail(5, "this account cannot update the device (admins only)".into())),
+        other => other?,
+    };
+    match r.status {
+        202 => {}
+        409 => eprintln!("An update or check is already running; following it."),
+        _ => return Err(Fail::general(format!("the device did not start the update ({}: {})", r.status, r.error_code()))),
+    }
+    if o.no_wait {
+        println!("Started. Follow it with: stephctl device status {}", device.name);
+        return Ok(());
+    }
+    follow(&client, &device, o, &mut s, o.check)
+}
+
+/// Prints each new state until the check ends, the update fails, or the
+/// device is back on the new version (at most 20 minutes in all). The
+/// first answers may still be the previous state: the device starts the
+/// job a moment after accepting it.
+fn follow(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, check: bool) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20 * 60);
+    let (mut last, mut polls, mut started, mut restarting) = (String::new(), 0u32, false, false);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(2));
+        let u = match read_json(client, device, o, s, "/api/v1/system/update", "reading the update state") {
+            Ok(u) => u,
+            // Unreachable while it restarts into the new version.
+            Err(Fail(2, _)) if restarting => continue,
+            Err(e) => return Err(e),
+        };
+        polls += 1;
+        let line = device::line(&u);
+        if line != last {
+            println!("{line}");
+            last = line;
+        }
+        let st = u["state"].as_str().unwrap_or("");
+        started |= device::active(st);
+        restarting |= st == "rebooting";
+        let settled = started || polls >= 3;
+        match st {
+            "failed" if settled => return Err(Fail::general("the update did not finish")),
+            "up_to_date" if restarting || settled => return Ok(()),
+            "available" if check && settled => return Ok(()),
+            _ => {}
+        }
+    }
+    Err(Fail::general(format!("no result after 20 minutes; see 'stephctl device status {}'", device.name)))
 }
 
 /// A window and a certificate for one `ssh`/`scp` run.

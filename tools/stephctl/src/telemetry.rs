@@ -133,7 +133,7 @@ pub fn value(name: &str, v: f64, unit: &str) -> String {
 }
 
 /// Text from the device without control characters (no terminal escapes).
-fn printable(s: &str) -> String {
+pub(crate) fn printable(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 

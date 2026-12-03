@@ -478,6 +478,15 @@ window or code is needed.
   1 to 1000 (default 100). Admin accounts and paired computers only; an
   operator account gets exit 5.
 
+### Updating the device from a computer
+`stephctl device status` shows the installed version and the state of the
+network update; `stephctl device update` asks the device to download and
+install the latest release and follows it until the device is back on the
+new version (docs/UPDATE.md "Updating from the network"); `--check` only
+looks for one, `--no-wait` returns at once. This updates the device's
+software, not stephctl (install a new stephctl from the release archives).
+Admin accounts and paired computers only (operators: exit 5).
+
 `--json` prints the API response as it is. Parameters are checked as the
 device checks them (range names, metric names `^[a-z0-9_.-]{1,64}$`, 1 to
 16 of them, kind `^[a-z_.]{1,64}$`), so a typo fails with exit 1 before
