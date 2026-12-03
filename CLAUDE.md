@@ -114,5 +114,9 @@ Partially Verified / Failed).
   - Control: the Ruby tests in `services/control/test`.
   - `python3 ci/check-suppressions.py` (new suppressions need a reviewed
     entry in `ci/suppressions.allow`) and `python3 ci/test-ci-contracts.py`.
+  - Pull request descriptions follow the report format of §8-§10
+    (`.github/pull_request_template.md`, checked by `ci/check-pr-body.py` in
+    the `Pull request description` workflow): every acceptance criterion
+    names its check (`verified by:`) or says why it has none (`unverified:`).
 - Known gaps in the gates (do not assume they are covered): no ESLint in
   Studio or Connect; `rustfmt` is not enforced (the tree does not follow it).
