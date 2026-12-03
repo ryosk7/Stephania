@@ -1296,13 +1296,13 @@ class Control < Sinatra::Base
   # of a token it made; the token works once the owner approves in Connect.
   post "/api/v1/approvals" do
     input = read_json
-    unless input.is_a?(Hash) && input.keys.sort == %w[client scope token_sha256] && input["client"].is_a?(String) &&
+    unless input.is_a?(Hash) && (input.keys - %w[first_contact]).sort == %w[client scope token_sha256] && input["client"].is_a?(String) &&
         input["client"].match?(Approvals::CLIENT) && Approvals::SCOPES.key?(input["scope"]) &&
-        input["token_sha256"].is_a?(String) && input["token_sha256"].match?(/\A[0-9a-f]{64}\z/)
-      fail_with 422, "invalid_request", "body must be {client: 1..64 printable, scope: #{Approvals::SCOPES.keys.join("|")}, token_sha256: 64 hex}"
+        input["token_sha256"].is_a?(String) && input["token_sha256"].match?(/\A[0-9a-f]{64}\z/) && [nil, true, false].include?(input["first_contact"])
+      fail_with 422, "invalid_request", "body must be {client: 1..64 printable, scope: #{Approvals::SCOPES.keys.join("|")}, token_sha256: 64 hex, first_contact?: boolean}"
     end
     result, row = Approvals.request(settings.db, client: input["client"], client_addr: client_addr, scope: input["scope"],
-      token_sha256: input["token_sha256"], now: Time.now.to_i)
+      token_sha256: input["token_sha256"], first_contact: input["first_contact"] == true, now: Time.now.to_i)
     fail_with 409, "duplicate_token", "make a new token for every request" if result == :duplicate
     settings.events.publish(result == :conflict ? "approval.conflict" : "approval.requested",
       {id: row[:id], client: row[:client], client_addr: row[:client_addr], scope: row[:scope]})

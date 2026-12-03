@@ -613,6 +613,7 @@ paths:
                 client: {type: string, minLength: 1, maxLength: 64, description: "The computer's name, shown in Connect"}
                 scope: {$ref: "#/components/schemas/ApprovalScope"}
                 token_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+                first_contact: {type: boolean, default: false, description: "The computer has not pinned this device yet; Connect copies the CA pin to the clipboard when it approves"}
       responses:
         "201":
           description: Waiting for the owner
@@ -1176,13 +1177,14 @@ components:
     Approval:
       type: object
       additionalProperties: false
-      required: [id, client, client_addr, scope, state, created_at_unix, expires_at_unix]
+      required: [id, client, client_addr, scope, state, first_contact, created_at_unix, expires_at_unix]
       properties:
         id: {type: string, pattern: "^[0-9a-f]{8}$"}
         client: {type: string}
         client_addr: {type: string}
         scope: {$ref: "#/components/schemas/ApprovalScope"}
         state: {type: string, enum: [pending, approved, denied, conflict]}
+        first_contact: {type: boolean}
         created_at_unix: {type: integer}
         expires_at_unix: {type: integer, description: "pending: when the request lapses; approved: when the token stops working"}
     CameraCredential:

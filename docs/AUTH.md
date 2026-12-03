@@ -112,6 +112,16 @@ who approves it in Connect with Face ID (`services/control/lib/approvals.rb`,
 | `update` | `GET /system/update`, `POST /system/update/check`, `POST /system/update` |
 | `maintenance`, `maintenance_root` | the `/maintenance` routes |
 
+First contact: a computer that has not pinned the device's CA yet fetches
+it unverified, sends its request with `first_contact: true` and does not
+send its token anywhere yet. When the owner allows it, Connect copies
+`stephania-pin:<sha256 of the device CA>` to the clipboard, which reaches
+the Mac through Universal Clipboard (elsewhere stephctl asks for the line
+to be pasted). stephctl compares it with the certificate it saw: on a
+mismatch something else answered, and it stops without ever sending the
+token; on a match it pins the CA (`devices.toml`, public data only) and
+goes on. Nobody compares a fingerprint by eye.
+
 Rules:
 - A request waits 120 s. Only one may wait: a second request while one
   waits refuses both (state `conflict`, Connect warns), so a machine on the

@@ -1448,6 +1448,11 @@ export interface paths {
                         client: string;
                         scope: components["schemas"]["ApprovalScope"];
                         token_sha256: string;
+                        /**
+                         * @description The computer has not pinned this device yet; Connect copies the CA pin to the clipboard when it approves
+                         * @default false
+                         */
+                        first_contact?: boolean;
                     };
                 };
             };
@@ -2605,6 +2610,7 @@ export interface components {
             scope: components["schemas"]["ApprovalScope"];
             /** @enum {string} */
             state: "pending" | "approved" | "denied" | "conflict";
+            first_contact: boolean;
             created_at_unix: number;
             /** @description pending: when the request lapses; approved: when the token stops working */
             expires_at_unix: number;

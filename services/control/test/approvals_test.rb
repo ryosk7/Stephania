@@ -50,10 +50,10 @@ class ApprovalsTest < Minitest::Test
   def maint_requests = Array.new(@maint.requests.size) { @maint.requests.pop }
 
   # A computer's request: returns [token, id].
-  def ask(scope, client: "MacBook-Pro")
+  def ask(scope, client: "MacBook-Pro", **more)
     token = "t3g_#{SecureRandom.hex(32)}"
     header "Authorization", nil
-    post "/api/v1/approvals", JSON.generate(client: client, scope: scope, token_sha256: OpenSSL::Digest::SHA256.hexdigest(token))
+    post "/api/v1/approvals", JSON.generate(client: client, scope: scope, token_sha256: OpenSSL::Digest::SHA256.hexdigest(token), **more)
     [token, last_response.status == 201 ? body["id"] : nil]
   end
 
@@ -65,8 +65,8 @@ class ApprovalsTest < Minitest::Test
   def test_a_waiting_request_can_read_only_its_own_state
     token, id = ask("update")
     assert_equal 201, last_response.status, last_response.body
-    assert_equal({"id" => id, "client" => "MacBook-Pro", "client_addr" => "127.0.0.1", "scope" => "update", "state" => "pending"},
-      body.slice("id", "client", "client_addr", "scope", "state"))
+    assert_equal({"id" => id, "client" => "MacBook-Pro", "client_addr" => "127.0.0.1", "scope" => "update", "state" => "pending", "first_contact" => false},
+      body.slice("id", "client", "client_addr", "scope", "state", "first_contact"))
     as token
     get "/api/v1/approvals/current"
     assert_equal "pending", body["state"]
@@ -217,6 +217,15 @@ class ApprovalsTest < Minitest::Test
     post "/api/v1/approvals", JSON.generate(client: "m", scope: "update", token_sha256: "b" * 64)
     assert_equal 409, last_response.status
     assert_equal "duplicate_token", body.dig("error", "code")
+  end
+
+  def test_a_first_contact_is_shown_to_connect
+    _, id = ask("status", first_contact: true)
+    as_owner
+    get "/api/v1/approvals"
+    assert_equal [[id, true]], body.map { |r| [r["id"], r["first_contact"]] }
+    post "/api/v1/approvals", JSON.generate(client: "m", scope: "status", token_sha256: "c" * 64, first_contact: "yes")
+    assert_equal 422, last_response.status
   end
 
   def test_approval_names_are_reserved_for_accounts

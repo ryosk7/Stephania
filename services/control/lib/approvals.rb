@@ -56,7 +56,7 @@ module Approvals
   end
 
   # [:created | :conflict | :duplicate, row]
-  def request(db, client:, client_addr:, scope:, token_sha256:, now:)
+  def request(db, client:, client_addr:, scope:, token_sha256:, first_contact:, now:)
     db.transaction do
       db[:approvals].where(Sequel[:expires_at_unix] <= now).delete
       return [:duplicate, nil] if db[:approvals].where(token_sha256: token_sha256).count.positive?
@@ -64,7 +64,7 @@ module Approvals
       waiting = db[:approvals].where(state: "pending")
       conflict = waiting.count.positive?
       waiting.update(state: "conflict") if conflict
-      row = {id: SecureRandom.hex(4), token_sha256: token_sha256, client: client, client_addr: client_addr, scope: scope,
+      row = {id: SecureRandom.hex(4), token_sha256: token_sha256, client: client, client_addr: client_addr, scope: scope, first_contact: first_contact,
              state: conflict ? "conflict" : "pending", code: nil, created_at_unix: now, expires_at_unix: now + PENDING_S}
       db[:approvals].insert(row)
       [conflict ? :conflict : :created, row]
@@ -102,6 +102,6 @@ module Approvals
 
   def public_json(row)
     {id: row[:id], client: row[:client], client_addr: row[:client_addr], scope: row[:scope], state: row[:state],
-     created_at_unix: row[:created_at_unix], expires_at_unix: row[:expires_at_unix]}
+     first_contact: row[:first_contact] == true, created_at_unix: row[:created_at_unix], expires_at_unix: row[:expires_at_unix]}
   end
 end

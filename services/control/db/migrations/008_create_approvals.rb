@@ -12,6 +12,9 @@ Sequel.migration do
       String :client_addr, null: false
       String :scope, null: false
       String :state, null: false
+      # The computer does not know the device yet: Connect hands it the CA
+      # pin (docs/AUTH.md "Approvals", first contact).
+      TrueClass :first_contact, null: false, default: false
       # Maintenance scopes: the code Connect sent with its approval, used
       # once to open the window.
       String :code
