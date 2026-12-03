@@ -1,8 +1,8 @@
 import {describe, expect, it} from 'vitest';
-import {nextPrompt, needsCode, SCOPE_TEXT, type Request} from './approvals';
+import {nextPrompt, needsCode, pinLine, SCOPE_TEXT, type Request} from './approvals';
 
 const req = (id: string, more: Partial<Request> = {}): Request => ({
-  id, client: 'MacBook-Pro', client_addr: '192.168.0.10', scope: 'update', state: 'pending',
+  id, client: 'MacBook-Pro', client_addr: '192.168.0.10', scope: 'update', state: 'pending', first_contact: false,
   created_at_unix: 100, expires_at_unix: 220, deviceId: 'd1', deviceName: 'Stephania', ...more,
 });
 
@@ -26,5 +26,9 @@ describe('approval prompt', () => {
   it('names every scope and asks for the code only for maintenance', () => {
     for (const s of ['status', 'update', 'maintenance', 'maintenance_root'] as const) expect(SCOPE_TEXT[s]).not.toBe('');
     expect([needsCode('status'), needsCode('update'), needsCode('maintenance'), needsCode('maintenance_root')]).toEqual([false, false, true, true]);
+  });
+
+  it('hands a first contact the pin stephctl expects', () => {
+    expect(pinLine('ab'.repeat(32))).toBe(`stephania-pin:${'ab'.repeat(32)}`);
   });
 });

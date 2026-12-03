@@ -2,13 +2,14 @@
 // open. "MacBook-Pro wants to update the device software": Allow asks for
 // Face ID (or the passcode) and approves that one operation; maintenance
 // approvals also send the maintenance code, computed here and never shown.
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as LocalAuthentication from 'expo-local-authentication';
 import {useState} from 'react';
 import {otpSecretBytes} from '@stephania/provisioning-client';
 import {codeAt, describeDeviceError, loadEnrollment, loadOtpSecret, OtpSecretError, type DeviceClient} from '@/shared/device';
 import {ApprovalPrompt} from './approval-prompt';
-import {needsCode, nextPrompt, SCOPE_TEXT, type Request} from './approvals';
+import {needsCode, nextPrompt, pinLine, SCOPE_TEXT, type Request} from './approvals';
 import {useApprovals} from './use-approvals';
 
 export function ApprovalSheet() {
@@ -29,6 +30,10 @@ export function ApprovalSheet() {
         const code = await confirm(r, c);
         if (code === null) return; // cancelled
         await c.approve(r.id, code);
+        if (r.first_contact) {
+          const e = await loadEnrollment(r.deviceId);
+          if (e) await Clipboard.setStringAsync(pinLine(e.caSha256));
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
       await refresh();

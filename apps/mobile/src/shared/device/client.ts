@@ -36,7 +36,7 @@ export type SystemUpdate = {
 /** A computer's request for one operation (docs/AUTH.md "Approvals"). */
 export type DeviceApproval = {
   id: string; client: string; client_addr: string; scope: 'status' | 'update' | 'maintenance' | 'maintenance_root';
-  state: 'pending' | 'approved' | 'denied' | 'conflict'; created_at_unix: number; expires_at_unix: number;
+  state: 'pending' | 'approved' | 'denied' | 'conflict'; first_contact: boolean; created_at_unix: number; expires_at_unix: number;
 };
 export type AudioInput = {id: 'hdmi' | 'mic'; enabled: boolean; device: string; channels: number; gain_db: number; muted: boolean};
 

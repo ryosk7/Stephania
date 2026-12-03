@@ -31,6 +31,7 @@ export function ApprovalPrompt({prompt, busy, error, onDismiss, onDecide, inline
       subtitle={r ? `It wants to ${SCOPE_TEXT[r.scope]} on ${r.deviceName}.` : undefined}>
       {r && <Mono tone="secondary">from {r.client_addr}</Mono>}
       <Footnote>Only allow it if you just ran stephctl on that computer. It works for this one operation.</Footnote>
+      {r?.first_contact && <Footnote tone="secondary">First time from this computer: allowing also copies the device's certificate to it, so it can check it is talking to this device.</Footnote>}
       {error !== '' && <Notice tone="warning">{error}</Notice>}
       <ButtonRow>
         <SecondaryButton title="Deny" busy={busy === 'deny'} disabled={busy !== null} onPress={() => r && onDecide(r, false)} />

@@ -15,6 +15,13 @@ export const SCOPE_TEXT: Record<Scope, string> = {
 
 export const needsCode = (s: Scope) => s === 'maintenance' || s === 'maintenance_root';
 
+/**
+ * What Connect copies when it allows a first contact: the device's CA pin,
+ * which reaches the Mac through Universal Clipboard. stephctl compares it
+ * with the certificate it saw before its token goes anywhere.
+ */
+export const pinLine = (caSha256: string) => `stephania-pin:${caSha256}`;
+
 export type Request = DeviceApproval & {deviceId: string; deviceName: string};
 
 export type Prompt =
