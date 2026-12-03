@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# stephctl end to end (docs/MAINTENANCE.md): the real CLI against the real
-# control plane (Puma, TLS with the device PKI), the real stephania-maint
-# and the real OpenSSH server and client. Pairs with the string Connect
-# copies (token + CA pin, no fingerprint or password), and also pins the CA
-# by fingerprint and signs in with a Studio admin account; opens a window
-# with a code, logs in by certificate, copies files with scp, and checks
-# what must be refused.
+# stephctl end to end (docs/MAINTENANCE.md, docs/AUTH.md "Approvals"): the
+# real CLI against the real control plane (Puma, TLS with the device PKI),
+# the real stephania-maint and the real OpenSSH server and client. A script
+# plays Stephania Connect: it answers each request over the loopback API
+# with the owner's token, sending the maintenance code for maintenance
+# requests. stephctl keeps no credential; a first contact checks the CA pin
+# "Connect" hands over (pasted on stdin here, Universal Clipboard on a Mac).
 # sshd runs as the current user on a free port; STEPHCTL_SSH_USER and
 # STEPHCTL_SSH_PORT point the CLI at it instead of maint@<device>:22.
 # stephania-maint refuses loopback and the device's own addresses as
@@ -54,11 +54,11 @@ trap cleanup EXIT
 # Device PKI, as stephania-pki issues it on the device.
 export STEPHANIA_PKI_DIR=$w/pki
 "$bins/stephania-pki" ensure --test-loopback --host stephania-ci --ip "$dev" --port "$port" >/dev/null || [ $? = 10 ] || fail "pki"
-fp=$(openssl x509 -in "$w/pki/ca.pem" -outform der | sha256sum | cut -c1-32 | tr a-f A-F | sed 's/..../& /g; s/ $//')
+ca=$(openssl x509 -in "$w/pki/ca.pem" -outform der | sha256sum | cut -c1-64)
 
 # stephania-maint with sshd started through a stand-in for systemctl.
 mkdir -p "$w/principals"
-printf 'maint\n' >"$w/principals/$me"
+printf 'maint\nmaint-root\n' >"$w/principals/$me"
 cat >"$w/sshd_config" <<EOF
 Port $sshport
 ListenAddress $dev
@@ -102,154 +102,140 @@ bootstrap=ci-bootstrap-token-0123456789abcdef
   STEPHANIA_ENGINE_SOCKET="$w/none.sock" STEPHANIA_CONTROL_DB="$w/control.db" RACK_ENV=production \
   bundle exec puma -C config/puma.rb config.ru >"$w/puma.log" 2>&1) & pids+=($!)
 for _ in $(seq 150); do curl -s -o /dev/null "http://127.0.0.1:$loop/" && break; sleep 0.2; done
-user() {
-  curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $bootstrap" -H 'Content-Type: application/json' \
-    -d "{\"username\":\"$1\",\"password\":\"$2\",\"role\":\"$3\"}" "http://127.0.0.1:$loop/api/v1/users"
-}
-[ "$(user alice 'correct horse battery staple' admin)" = 201 ] || fail "admin account"
-[ "$(user olive 'operators read only here' operator)" = 201 ] || fail "operator account"
-[ "$(user bob 'a second admin account' admin)" = 201 ] || fail "second admin account"
-
-# Maintenance code from the device's secret, like Connect computes it.
-code() {
-  python3 -I - "$w/maint/state.json" "${1:-0}" <<'PY'
-import hashlib, hmac, json, struct, sys, time
-secret = bytes.fromhex(json.load(open(sys.argv[1]))["otp_secret"])
-mac = hmac.new(secret, struct.pack(">Q", int(time.time()) // 30 + int(sys.argv[2])), hashlib.sha1).digest()
-o = mac[19] & 15
-print("%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7fffffff) % 1000000))
-PY
-}
-# A code the device has not used yet: codes are accepted only for steps
-# after the last used one, and earlier tests used the next step ahead.
-fresh_code() {
-  python3 -I - "$w/maint/state.json" <<'PY'
-import hashlib, hmac, json, struct, sys, time
-state = json.load(open(sys.argv[1]))
-secret, last = bytes.fromhex(state["otp_secret"]), state.get("last_code_step") or 0
-while int(time.time()) // 30 < last: time.sleep(0.5)
-mac = hmac.new(secret, struct.pack(">Q", max(last + 1, int(time.time()) // 30 - 1)), hashlib.sha1).digest()
-o = mac[19] & 15
-print("%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7fffffff) % 1000000))
-PY
-}
 window_open() {
   curl -sS --cacert "$w/pki/ca.pem" -H "Authorization: Bearer $bootstrap" "http://127.0.0.1:$loop/api/v1/maintenance" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["open"])'
 }
 
-export STEPHCTL_CONFIG_DIR=$w/stephctl STEPHCTL_SESSION_STORE=file STEPHCTL_SSH_USER=$me STEPHCTL_SSH_PORT=$sshport
+# Stephania Connect, as a script: waits for one request and allows or
+# denies it like the approval sheet (maintenance requests get the code, or
+# the root code, from the device's secret). Prints the request it saw.
+cat >"$w/phone.py" <<'PY'
+import hashlib, hmac, json, struct, sys, time, urllib.request
+loop, token, action, state_path = sys.argv[1:5]
+def api(method, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{loop}/api/v1{path}", method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read() or b"null")
+def code(root):
+    state = json.load(open(state_path))
+    secret, last = bytes.fromhex(state["otp_secret"]), state.get("last_code_step") or 0
+    if root:
+        secret = hmac.new(secret, b"stephania-maint-root-code-v1", hashlib.sha256).digest()[:20]
+    while int(time.time()) // 30 < last: time.sleep(0.5)
+    step = max(last + 1, int(time.time()) // 30)
+    mac = hmac.new(secret, struct.pack(">Q", step), hashlib.sha1).digest()
+    o = mac[19] & 15
+    return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7fffffff) % 1000000)
+for _ in range(300):
+    waiting = [r for r in api("GET", "/approvals") if r["state"] == "pending"]
+    if waiting:
+        r = waiting[0]
+        print(json.dumps(r))
+        if action == "deny":
+            api("POST", f"/approvals/{r['id']}/deny", {})
+        elif r["scope"].startswith("maintenance"):
+            api("POST", f"/approvals/{r['id']}/approve", {"code": code(r["scope"] == "maintenance_root")})
+        else:
+            api("POST", f"/approvals/{r['id']}/approve", {})
+        sys.exit(0)
+    time.sleep(0.2)
+sys.exit("no request reached the phone")
+PY
+phone() { python3 -I "$w/phone.py" "$loop" "$bootstrap" "$1" "$w/maint/state.json" >"$w/request.json" 2>"$w/phone.log" & phone_pid=$!; }
+answered() { wait "$phone_pid" || fail "phone: $(cat "$w/phone.log")"; }
+req() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$w/request.json" "$1"; }
+
+export STEPHCTL_CONFIG_DIR=$w/stephctl STEPHCTL_SSH_USER=$me STEPHCTL_SSH_PORT=$sshport
 ctl() { "$bins/stephctl" "$@"; }
 
-rc=0; echo 'correct horse battery staple' | ctl login "$dev:$port" --username alice --password-stdin --trust "0000 0000 0000 0000 0000 0000 0000 0000" 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 3 ] && [ ! -f "$w/stephctl/devices.toml" ] && ok "a fingerprint that does not match Connect is refused and nothing is pinned" || fail "wrong --trust: exit $rc $(cat "$w/ctl.err")"
+# First contact: the pin "Connect" hands over must match what answered.
+phone allow
+rc=0; echo "stephania-pin:$(printf '0%.0s' $(seq 64))" | ctl metrics "$dev:$port" >/dev/null 2>"$w/ctl.err" || rc=$?
+answered
+[ "$rc" = 3 ] && [ ! -f "$w/stephctl/devices.toml" ] && [ "$(req first_contact)" = True ] \
+  && ok "a first contact whose pin names another certificate is refused and nothing is pinned (exit 3)" || fail "impostor: exit $rc $(cat "$w/ctl.err")"
+phone allow
+for _ in $(seq 20); do
+  echo "stephania-pin:$ca" | ctl metrics "$dev:$port" >"$w/metrics.out" 2>"$w/ctl.err" && break
+  sleep 0.5; phone allow
+done
+answered
+grep -q '^mem\.used_percent  *[0-9.]* %' "$w/metrics.out" && grep -q "$ca" "$w/stephctl/devices.toml" \
+  && [ "$(req client_addr)" = "$cli" ] && [ "$(req scope)" = status ] \
+  && ok "first contact: allowed in Connect, the pin matches, the CA is pinned and metrics show" || fail "first contact: $(cat "$w/metrics.out" "$w/ctl.err")"
 
-echo 'correct horse battery staple' | ctl login "$dev:$port" --username alice --password-stdin --trust "$fp" 2>"$w/ctl.err" \
-  || fail "login: $(cat "$w/ctl.err")"
-grep -q "ca_sha256" "$w/stephctl/devices.toml" && ok "login pins the CA by fingerprint and signs in" || fail "devices.toml"
-[ "$(stat -c %a "$w/stephctl/sessions/$dev.json")" = 600 ] && ! grep -q correct "$w/stephctl/devices.toml" \
-  && ok "session kept private (0600), no secrets in devices.toml" || fail "session file"
-ctl devices | grep -q "signed in as alice" && ok "devices lists the session" || fail "devices: $(ctl devices)"
+phone deny
+rc=0; ctl metrics >/dev/null 2>"$w/ctl.err" || rc=$?
+answered
+[ "$rc" = 5 ] && grep -q "denied in Stephania Connect" "$w/ctl.err" && ok "a denied request fails (exit 5)" || fail "deny: exit $rc $(cat "$w/ctl.err")"
+
+# Two requests at once: the device refuses both.
+ctl metrics >/dev/null 2>"$w/ctl.err" & ctl_pid=$!
+for _ in $(seq 50); do
+  curl -s -H "Authorization: Bearer $bootstrap" "http://127.0.0.1:$loop/api/v1/approvals" | grep -q '"pending"' && break; sleep 0.1
+done
+second=$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$w/pki/ca.pem" -H 'Content-Type: application/json' \
+  -d "{\"client\":\"intruder\",\"scope\":\"maintenance_root\",\"token_sha256\":\"$(openssl rand -hex 32)\"}" "https://$dev:$port/api/v1/approvals")
+rc=0; wait "$ctl_pid" || rc=$?
+[ "$second" = 409 ] && [ "$rc" = 5 ] && grep -q "two requests" "$w/ctl.err" \
+  && ok "a request slipped in while another waits refuses both" || fail "conflict: second $second, exit $rc $(cat "$w/ctl.err")"
 
 [ "$(window_open)" = False ] || fail "window open before ssh"
-out=$(STEPHCTL_CODE=$(code) ctl ssh -- echo maint-ok 2>"$w/ctl.err") || fail "ssh: $(cat "$w/ctl.err")"
-[ "$out" = maint-ok ] && ok "ssh: code → window → fresh key and certificate → OpenSSH login with host-certificate check" || fail "ssh output: $out"
+phone allow
+out=$(ctl ssh -- echo maint-ok </dev/null 2>"$w/ctl.err") || fail "ssh: $(cat "$w/ctl.err")"
+answered
+id=$(req id)
+[ "$out" = maint-ok ] && grep -q "\"actor\":\"approval.$id\",\"client_addr\":\"$cli\"" "$w/maint.log" \
+  && ok "ssh: allowed in Connect (code sent with it) → window → certificate → OpenSSH login, audited as the approval" || fail "ssh output: $out $(cat "$w/ctl.err")"
 sleep 0.5
-[ "$(window_open)" = False ] && [ ! -f "$w/sshd.pid" ] && ok "the window it opened is closed when ssh exits" || fail "window left open"
+[ "$(window_open)" = False ] && [ ! -f "$w/sshd.pid" ] && ok "the window is closed when ssh exits" || fail "window left open"
 [ -z "$(ls "${TMPDIR:-/tmp}" | grep '^stephctl-' || true)" ] && ok "no key or certificate left on disk" || fail "scratch left behind"
 
-used=$(code 1)
-rc=0; STEPHCTL_CODE=$used ctl ssh --keep-window -- true 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 0 ] || fail "second ssh: $(cat "$w/ctl.err")"
-[ "$(window_open)" = True ] && ok "--keep-window leaves the window open" || fail "keep-window"
-printf 'evidence %s\n' "$RANDOM" >"$w/local.txt"
-ctl cp "$w/local.txt" "device:$w/remote.txt" 2>"$w/ctl.err" && cmp -s "$w/local.txt" "$w/remote.txt" \
-  && ok "cp to the device reuses the open window (scp)" || fail "cp up: $(cat "$w/ctl.err")"
-ctl cp "device:$w/remote.txt" "$w/back.txt" 2>"$w/ctl.err" && cmp -s "$w/local.txt" "$w/back.txt" \
-  && ok "cp from the device" || fail "cp down: $(cat "$w/ctl.err")"
-ctl window | grep -q "Maintenance window" && ok "window shows the open window" || fail "window status"
-echo 'a second admin account' | STEPHCTL_CONFIG_DIR=$w/bob ctl login "$dev:$port" --username bob --password-stdin --trust "$fp" 2>/dev/null || fail "bob login"
-rc=0; STEPHCTL_CONFIG_DIR=$w/bob ctl ssh -- true 2>"$w/ctl.err" || rc=$?
-[ "$rc" != 0 ] && grep -q "opened by alice" "$w/ctl.err" && ! grep -q '"actor":"bob"' "$w/maint.log" \
-  && ok "another admin cannot use the window alice opened" || fail "bob used alice's window: exit $rc $(cat "$w/ctl.err")"
-# Another admin may revoke one certificate of the window; the status lists it.
-serial=$(ctl window | sed -n 's/^  certificate \([0-9]*\): valid.*/\1/p' | head -1)
-[ -n "$serial" ] || fail "window lists no certificates: $(ctl window)"
-STEPHCTL_CONFIG_DIR=$w/bob ctl window --revoke "$serial" >/dev/null 2>"$w/ctl.err" && ctl window | grep -qx "  certificate $serial: revoked" \
-  && grep '"event":"maintenance.certificate_revoked"' "$w/maint.log" | grep -q '"actor":"bob"' \
-  && ok "window --revoke revokes one certificate; window shows it" || fail "revoke: $(cat "$w/ctl.err") $(ctl window)"
-ctl window --close >/dev/null 2>&1 && [ "$(window_open)" = False ] && ok "window --close closes it" || fail "window --close"
-
-rc=0; STEPHCTL_CODE=$used ctl ssh -- true 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 4 ] && grep -q "code not accepted" "$w/ctl.err" && ok "a used code does not open a window again (exit 4)" || fail "replay: exit $rc $(cat "$w/ctl.err")"
-wrong=000000; [ "$(code)" = 000000 ] && wrong=000001
-rc=0; STEPHCTL_CODE=$wrong ctl ssh -- true 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 4 ] && ok "a wrong code is refused (exit 4)" || fail "wrong code: exit $rc $(cat "$w/ctl.err")"
-
-# An operator account cannot open maintenance.
-rc=0; echo 'operators read only here' | STEPHCTL_CONFIG_DIR=$w/op ctl login "$dev:$port" --username olive --password-stdin --trust "$fp" 2>/dev/null || rc=$?
-[ "$rc" = 0 ] || fail "operator login: $rc"
-rc=0; STEPHCTL_CONFIG_DIR=$w/op STEPHCTL_CODE=$(code) ctl ssh -- true 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 5 ] && ok "an operator account cannot open maintenance (exit 5)" || fail "operator: exit $rc $(cat "$w/ctl.err")"
-
-# Pairing from Connect (Maintenance > Use from a Mac): a token of its own,
-# the addresses and the CA's SHA-256; nothing to compare, no password.
-ptoken="t3b_$(openssl rand -hex 32)"; ptid=$(openssl rand -hex 4)
-ca=$(openssl x509 -in "$w/pki/ca.pem" -outform der | sha256sum | cut -c1-64)
-python3 -I -c '
-import hashlib, json, sys, time
-path, token, tid = sys.argv[1:]
-try: doc = json.load(open(path))
-except FileNotFoundError: doc = {"tokens": []}
-doc["tokens"].append({"id": tid, "sha256": hashlib.sha256(token.encode()).hexdigest(), "created_unix": int(time.time())})
-json.dump(doc, open(path, "w"))
-' "$w/tokens.json" "$ptoken" "$ptid"
-pairing="stephania-pair:1?host=stephania-ci.local&ip=$dev&port=$port&ca=$ca&token=$ptoken&id=$ptid"
-other="stephania-pair:1?host=stephania-ci.local&ip=$dev&port=$port&ca=$(printf '0%.0s' $(seq 64))&token=$ptoken&id=$ptid"
-pc() { STEPHCTL_CONFIG_DIR=$w/paired "$bins/stephctl" "$@"; }
-rc=0; pc pair "$other" 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 3 ] && [ ! -f "$w/paired/devices.toml" ] && ok "a pairing naming another CA is refused and nothing is pinned" || fail "pair other CA: exit $rc $(cat "$w/ctl.err")"
-pc pair "$pairing" 2>"$w/ctl.err" || fail "pair: $(cat "$w/ctl.err")"
-pc devices | grep -q "paired" && grep -q "$ca" "$w/paired/devices.toml" && ! grep -q "$ptoken" "$w/paired/devices.toml" \
-  && ok "pair pins the CA from the pairing and keeps the token out of devices.toml" || fail "paired devices: $(pc devices)"
-out=$(STEPHCTL_CODE=$(fresh_code) pc ssh -- echo paired-ok 2>"$w/ctl.err") || fail "paired ssh: $(cat "$w/ctl.err")"
-[ "$out" = paired-ok ] && grep -q "\"actor\":\"owner\",\"client_addr\":\"$cli\"" "$w/maint.log" \
-  && ok "a paired computer opens maintenance with the code, audited as the owner" || fail "paired ssh output: $out"
+phone allow
+out=$(ctl ssh --root -- echo root-ok </dev/null 2>"$w/ctl.err") || fail "root ssh: $(cat "$w/ctl.err")"
+answered
+[ "$out" = root-ok ] && [ "$(req scope)" = maintenance_root ] && grep -q '"event":"maintenance.root_window_opened"' "$w/maint.log" \
+  && ok "ssh --root asks for a root session; Connect sends the root code" || fail "root: $out $(cat "$w/ctl.err")"
 sleep 0.5
 
-# Observability (docs/OBSERVABILITY.md): the control plane here samples
-# /proc every second (STEPHANIA_TELEMETRY is not off) and logs events.
-for _ in $(seq 20); do
-  pc metrics >"$w/metrics.out" 2>"$w/ctl.err" && grep -q '^mem\.used_percent  *[0-9.]* %' "$w/metrics.out" && break
-  sleep 0.5
-done
-grep -q '^mem\.used_percent  *[0-9.]* %' "$w/metrics.out" && grep -q '^cpu\.percent ' "$w/metrics.out" \
-  && ok "metrics shows the current values with their units" || fail "metrics: $(cat "$w/metrics.out" "$w/ctl.err")"
-pc metrics --json 2>"$w/ctl.err" | python3 -I -c 'import json, sys; assert "mem.used_percent" in json.load(sys.stdin)["metrics"]' \
+printf 'evidence %s\n' "$RANDOM" >"$w/local.txt"
+phone allow
+ctl cp "$w/local.txt" "device:$w/remote.txt" 2>"$w/ctl.err" && cmp -s "$w/local.txt" "$w/remote.txt" \
+  && ok "cp to the device (scp)" || fail "cp up: $(cat "$w/ctl.err")"
+answered; sleep 0.5
+phone allow
+ctl cp "device:$w/remote.txt" "$w/back.txt" 2>"$w/ctl.err" && cmp -s "$w/local.txt" "$w/back.txt" \
+  && ok "cp from the device" || fail "cp down: $(cat "$w/ctl.err")"
+answered; sleep 0.5
+
+# Observability (docs/OBSERVABILITY.md).
+phone allow
+ctl metrics --json 2>"$w/ctl.err" | python3 -I -c 'import json, sys; assert "mem.used_percent" in json.load(sys.stdin)["metrics"]' \
   && ok "metrics --json prints the API response" || fail "metrics --json: $(cat "$w/ctl.err")"
-pc metrics mem.used_percent,cpu.percent --range 15m >"$w/metrics.out" 2>"$w/ctl.err" \
+answered
+phone allow
+ctl metrics mem.used_percent,cpu.percent --range 15m >"$w/metrics.out" 2>"$w/ctl.err" \
   && grep -q '^mem\.used_percent  *[0-9.]* %.*[▁▂▃▄▅▆▇█]$' "$w/metrics.out" \
   && ok "metrics <names> --range summarises the history with a sparkline" || fail "metrics history: $(cat "$w/metrics.out" "$w/ctl.err")"
-rc=0; pc metrics mem.used_percent --range 2h >/dev/null 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 1 ] && grep -q "range must be one of" "$w/ctl.err" && ok "an unknown range is refused locally (exit 1)" || fail "range: exit $rc $(cat "$w/ctl.err")"
-pc activity --kind maintenance. --limit 50 >"$w/activity.out" 2>"$w/ctl.err" \
-  && grep -q ' maintenance\.window_opened  *actor=owner ' "$w/activity.out" \
-  && ok "activity lists the window the paired computer opened" || fail "activity: $(cat "$w/activity.out" "$w/ctl.err")"
-STEPHCTL_CONFIG_DIR=$w/op ctl metrics >/dev/null 2>"$w/ctl.err" && ok "an operator account reads metrics" || fail "operator metrics: $(cat "$w/ctl.err")"
-rc=0; STEPHCTL_CONFIG_DIR=$w/op ctl activity >/dev/null 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 5 ] && grep -q "activity log" "$w/ctl.err" && ok "an operator account cannot read the activity log (exit 5)" || fail "operator activity: exit $rc $(cat "$w/ctl.err")"
-# Versions and updates: the device line of `version` for the paired
-# computer; no device update for an operator; unknown targets refused.
-pc version 2>"$w/ctl.err" | grep -q '^stephania-ci  .* installed; ' && ok "version shows the device's installed version and update state" || fail "version: $(pc version 2>&1)"
-pc --version | grep -qx 'stephctl [0-9][0-9.]*\(-dev\)\{0,1\}' && ok "--version prints only the version" || fail "--version: $(pc --version)"
-rc=0; STEPHCTL_CONFIG_DIR=$w/op ctl update device --no-wait >/dev/null 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 5 ] && grep -q "cannot update the device" "$w/ctl.err" && ok "an operator account cannot update the device (exit 5)" || fail "operator device update: exit $rc $(cat "$w/ctl.err")"
-rc=0; pc update everything 2>/dev/null || rc=$?
-[ "$rc" = 1 ] && ok "an unknown update target is refused" || fail "update everything: exit $rc"
+answered
+rc=0; ctl metrics mem.used_percent --range 2h >/dev/null 2>"$w/ctl.err" || rc=$?
+[ "$rc" = 1 ] && grep -q "range must be one of" "$w/ctl.err" && ok "an unknown range is refused locally, before asking (exit 1)" || fail "range: exit $rc $(cat "$w/ctl.err")"
+phone allow
+ctl activity --kind maintenance. --limit 50 >"$w/activity.out" 2>"$w/ctl.err" \
+  && grep -q " maintenance\.window_opened  *actor=approval\.$id " "$w/activity.out" \
+  && ok "activity lists the window the approval opened" || fail "activity: $(cat "$w/activity.out" "$w/ctl.err")"
+answered
 
-pc logout >/dev/null 2>&1 || fail "paired logout"
-rc=0; pc pair "$pairing" 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 2 ] && grep -q "no longer accepts" "$w/ctl.err" && ok "logout revokes the paired token: the same pairing no longer works" || fail "revoked pairing: exit $rc $(cat "$w/ctl.err")"
+ctl --version | grep -qx 'stephctl [0-9][0-9.]*\(-dev\)\{0,1\}' && ok "--version prints only the version" || fail "--version: $(ctl --version)"
+rc=0; ctl update everything 2>/dev/null || rc=$?
+[ "$rc" = 1 ] && ok "an unknown update target is refused" || fail "update everything: exit $rc"
+rc=0; ctl pair x 2>/dev/null || rc=$?
+[ "$rc" = 1 ] && ok "there is no pairing any more" || fail "pair: exit $rc"
+! grep -rq 't3[bg]_' "$w/stephctl" && [ "$(ls "$w/stephctl")" = devices.toml ] \
+  && ok "stephctl keeps no credential: only devices.toml (public pins)" || fail "config dir: $(ls -R "$w/stephctl")"
 
 # A different CA (factory reset, or someone else on that address) is refused.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$w/other.key" -out "$w/other.pem" -days 1 -subj /CN=other 2>/dev/null
@@ -260,11 +246,7 @@ other = open(sys.argv[2]).read()
 text = re.sub(r'ca_pem = """.*?"""', lambda m: 'ca_pem = """\n' + other + '"""', text, flags=re.S)
 open(sys.argv[1], "w").write(text)
 PY
-rc=0; ctl window 2>"$w/ctl.err" || rc=$?
-[ "$rc" = 3 ] && grep -q "device certificate changed" "$w/ctl.err" && ok "a server that does not chain to the pinned CA is refused (exit 3)" || fail "pin: exit $rc $(cat "$w/ctl.err")"
-ctl forget "$dev" 2>/dev/null && ! grep -q "$dev" "$w/stephctl/devices.toml" && [ ! -f "$w/stephctl/sessions/$dev.json" ] \
-  && ok "forget removes the pin and the session" || fail "forget"
-
-grep -q '"event":"maintenance.certificate_issued"' "$w/maint.log" && grep -q "\"actor\":\"alice\",\"client_addr\":\"$cli\"" "$w/maint.log" \
-  && ok "the device audit names the Studio account and the client's address" || fail "audit"
+rc=0; ctl metrics 2>"$w/ctl.err" || rc=$?
+[ "$rc" = 3 ] && grep -q "device certificate changed" "$w/ctl.err" && ok "a server that does not chain to the pinned CA is refused before asking (exit 3)" || fail "pin: exit $rc $(cat "$w/ctl.err")"
+ctl forget "$dev" 2>/dev/null && ! grep -q "$dev" "$w/stephctl/devices.toml" && ok "forget removes the pin" || fail "forget"
 echo "stephctl-e2e: $pass checks passed"

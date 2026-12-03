@@ -1,30 +1,30 @@
-//! stephctl: maintenance access to a Stephania device from a laptop
-//! (docs/MAINTENANCE.md). Authenticates over HTTPS pinned to the device CA,
-//! with the token Stephania Connect paired this computer with (`pair`) or
-//! a Studio account (`login`), opens a maintenance window with the
-//! 6-digit code from Stephania Connect, has a fresh Ed25519 key certified
-//! for a few minutes, and runs the system `ssh`/`scp` with it.
+//! stephctl: maintenance access, metrics and updates for a Stephania
+//! device from a laptop (docs/MAINTENANCE.md). It keeps no credential:
+//! every run asks the device for one operation and waits until the owner
+//! allows it in Stephania Connect (docs/AUTH.md "Approvals"); the token
+//! lives in memory and ends with the run. HTTPS is pinned to the device CA,
+//! which a first contact checks against the pin Connect hands over.
 mod api;
+mod approval;
 mod device;
 mod discover;
-mod pairing;
 mod release;
 mod route;
 mod sshkey;
 mod store;
 mod telemetry;
 
-use serde_json::{json, Value};
+use approval::{Grant, Refused, Scope};
+use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use store::{Device, Session};
+use std::time::{Duration, Instant};
+use store::Device;
 
 const DEFAULT_PORT: u16 = 9443;
 /// Where `stephctl cp <file> device:` puts uploads (the maintenance inbox).
 const INBOX: &str = "/var/lib/stephania/inbox/";
-const CODE_TRIES: usize = 3;
 
 /// A failure with the exit code from docs/MAINTENANCE.md.
 struct Fail(u8, String);
@@ -34,32 +34,41 @@ impl Fail {
     fn unreachable(device: &str) -> Self { Fail(2, format!("cannot reach {device} on the LAN")) }
     /// Unreachable, naming a VPN tunnel that captures one of the addresses.
     fn unreachable_at(device: &str, addresses: &[String]) -> Self { Fail(2, format!("cannot reach {device} on the LAN{}", route::hint(addresses))) }
-    fn unpaired() -> Self { Fail(2, "the device no longer accepts this computer's pairing (revoked, or the device was set up again): copy a new one in Stephania Connect (Maintenance > Use from a Mac) and run 'stephctl pair'".into()) }
     fn pin() -> Self { Fail(3, "device certificate changed: refusing (run 'stephctl forget' after a factory reset)".into()) }
-    fn not_admin() -> Self { Fail(5, "this account cannot open maintenance".into()) }
+}
+
+/// Why the owner's approval did not come (exit 5; 3 for an impostor).
+fn refused(r: Refused) -> Fail {
+    match r {
+        Refused::Denied => Fail(5, "denied in Stephania Connect".into()),
+        Refused::Conflict => Fail(5, "two requests reached the device at the same time, so it refused both (did another computer run stephctl?); run it again".into()),
+        Refused::TimedOut => Fail(5, "no answer from Stephania Connect within 2 minutes: open the app on your phone and allow the request".into()),
+        Refused::OtherDevice => Fail(3, "the device that answered is not the one your phone knows: refusing (nothing was sent to it)".into()),
+        Refused::NotAPin => Fail(3, "that is not the line Stephania Connect copies (stephania-pin:…): refusing".into()),
+        Refused::Device(e) => Fail::general(format!("the device did not take the request ({e})")),
+    }
 }
 
 type Result<T> = std::result::Result<T, Fail>;
 
 const USAGE: &str = "usage:
-  stephctl pair [<pairing>]     (from Stephania Connect: Maintenance > Use from a Mac)
-  stephctl login [<device>] [--username <name>] [--password-stdin] [--trust <fingerprint>]
-  stephctl logout [<device>]
-  stephctl devices
-  stephctl ssh [<device>] [--root] [--keep-window] [--code <code>] [-- <command…>]
-  stephctl cp [--root] [--keep-window] [--code <code>] <src…> <dst>   (device:path, scp syntax)
-  stephctl window [<device>] [--close | --revoke <serial>]
-  stephctl forget <device>
+  stephctl ssh [<device>] [--root] [-- <command…>]
+  stephctl cp [--root] <src…> <dst>   (device:path, scp syntax)
   stephctl metrics [<device>] [--watch] [--json]
   stephctl metrics [<device>] <name>[,<name>…] [--range 15m|1h|6h|24h|7d|30d] [--watch] [--json]
   stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
-  stephctl version               this stephctl, each device, and the latest release
   stephctl update [--check]      stephctl, then every device, to the latest release
   stephctl update stephctl [--check]
   stephctl update device [<device>] [--check] [--no-wait]
+  stephctl version               this stephctl and the latest release
+  stephctl devices
+  stephctl forget <device>
 
-<device> is a name from 'stephctl devices', a <host>.local name or an address.
-With one known device it can be left out.";
+Each command that reaches a device asks for it in Stephania Connect: open
+the app on your phone and allow it. stephctl keeps no password, token or key.
+<device> is a name from 'stephctl devices', a <host>.local name or an
+address; with one known device it can be left out, with none stephctl looks
+on the LAN.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,13 +87,6 @@ struct Opts {
     positional: Vec<String>,
     remote: Vec<String>,
     root: bool,
-    keep_window: bool,
-    close: bool,
-    revoke: Option<u64>,
-    password_stdin: bool,
-    code: Option<String>,
-    username: Option<String>,
-    trust: Option<String>,
     watch: bool,
     json: bool,
     range: Option<telemetry::Range>,
@@ -102,14 +104,6 @@ fn parse(args: &[String]) -> Result<Opts> {
         match a.as_str() {
             "--" => { o.remote = it.by_ref().cloned().collect(); break; }
             "--root" => o.root = true,
-            "--keep-window" => o.keep_window = true,
-            "--close" => o.close = true,
-            "--revoke" => o.revoke = Some(value("--revoke")?.parse().ok().filter(|&s: &u64| s > 0)
-                .ok_or_else(|| Fail::general("--revoke needs a certificate serial (a positive number)"))?),
-            "--password-stdin" => o.password_stdin = true,
-            "--code" => o.code = Some(value("--code")?),
-            "--username" => o.username = Some(value("--username")?),
-            "--trust" => o.trust = Some(value("--trust")?),
             "--watch" => o.watch = true,
             "--check" => o.check = true,
             "--no-wait" => o.no_wait = true,
@@ -138,13 +132,9 @@ fn run(args: &[String]) -> Result<ExitCode> {
         }
     };
     match cmd.as_str() {
-        "pair" => pair(one(&o)?.as_deref()).map(|_| ExitCode::SUCCESS),
-        "login" => login(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
-        "logout" => logout(one(&o)?.as_deref()).map(|_| ExitCode::SUCCESS),
         "devices" => devices().map(|_| ExitCode::SUCCESS),
         "ssh" => ssh(one(&o)?.as_deref(), &o),
         "cp" => cp(&o),
-        "window" => window(one(&o)?.as_deref(), o.close, o.revoke).map(|_| ExitCode::SUCCESS),
         "metrics" => metrics(&o).map(|_| ExitCode::SUCCESS),
         "activity" => activity(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
         "update" => update(&o).map(|_| ExitCode::SUCCESS),
@@ -163,10 +153,6 @@ fn run(args: &[String]) -> Result<ExitCode> {
     }
 }
 
-fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-
-// --- Prompts ----------------------------------------------------------------
-
 fn read_line(prompt: &str) -> Result<String> {
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
@@ -175,23 +161,28 @@ fn read_line(prompt: &str) -> Result<String> {
     Ok(line.trim().to_string())
 }
 
-fn read_secret(prompt: &str) -> Result<String> {
-    if std::io::stdin().is_terminal() {
-        rpassword::prompt_password(prompt).map_err(|e| Fail::general(e.to_string()))
-    } else {
-        read_line(prompt)
-    }
-}
-
 // --- Devices and connections ------------------------------------------------
 
-/// A known device by name, host name or address; the only one when none is given.
-fn known(target: Option<&str>) -> Result<Device> {
+/// Where a command goes: a pinned device, or one to contact for the first time.
+enum Target {
+    Known(Device),
+    New { label: String, host: String, addresses: Vec<String>, port: u16 },
+}
+
+fn matches(d: &Device, t: &str) -> bool {
+    d.name.eq_ignore_ascii_case(t) || d.host.eq_ignore_ascii_case(t)
+        || d.host.eq_ignore_ascii_case(&format!("{t}.local")) || d.addresses.iter().any(|a| a == t)
+}
+
+/// A known device by name, host name or address; the only one when none
+/// is given; otherwise a device to contact for the first time (by name or
+/// address, or the one mDNS finds).
+fn target(given: Option<&str>) -> Result<Target> {
     let all = store::load_devices().map_err(Fail::general)?;
-    match target {
+    match given {
         None => match all.len() {
-            0 => Err(Fail::general("no device yet: run 'stephctl pair' with the pairing from Stephania Connect")),
-            1 => Ok(all[0].clone()),
+            0 => discovered(),
+            1 => Ok(Target::Known(all[0].clone())),
             _ => Err(Fail::general(format!(
                 "several devices are known, name one: {}",
                 all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
@@ -199,12 +190,36 @@ fn known(target: Option<&str>) -> Result<Device> {
         },
         Some(t) => {
             let t = t.trim_end_matches('.');
-            all.into_iter()
-                .find(|d| d.name.eq_ignore_ascii_case(t) || d.host.eq_ignore_ascii_case(t)
-                    || d.host.eq_ignore_ascii_case(&format!("{t}.local")) || d.addresses.iter().any(|a| a == t))
-                .ok_or_else(|| Fail::general(format!("{t} is not known: run 'stephctl pair' with its pairing from Stephania Connect")))
+            if let Some(d) = all.into_iter().find(|d| matches(d, t)) {
+                return Ok(Target::Known(d));
+            }
+            let (t, port) = split_port(t);
+            if t.parse::<std::net::IpAddr>().is_ok() {
+                return Ok(Target::New { label: t.clone(), host: String::new(), addresses: vec![t], port });
+            }
+            let host = if t.ends_with(".local") { t.clone() } else { format!("{t}.local") };
+            let mut addresses = discover::resolve(&host);
+            addresses.push(host.clone());
+            Ok(Target::New { label: host.clone(), host, addresses, port })
         }
     }
+}
+
+fn discovered() -> Result<Target> {
+    eprintln!("Looking for Stephania devices on the LAN…");
+    let found = discover::browse(Duration::from_secs(4));
+    let pick = match found.len() {
+        0 => return Err(Fail(2, "no Stephania device found on the LAN (give its name or address)".into())),
+        1 => found[0].clone(),
+        _ => {
+            for (i, f) in found.iter().enumerate() {
+                eprintln!("  {}. {} ({})", i + 1, f.host, f.addresses.join(", "));
+            }
+            let n: usize = read_line("Device number: ")?.parse().map_err(|_| Fail::general("not a number"))?;
+            found.get(n.wrapping_sub(1)).cloned().ok_or_else(|| Fail::general("no such device"))?
+        }
+    };
+    Ok(Target::New { label: pick.host.clone(), host: pick.host, addresses: pick.addresses, port: pick.port })
 }
 
 /// A server certificate that does not chain to the pinned CA. rustls'
@@ -229,10 +244,8 @@ fn connect(device: &mut Device) -> Result<(api::Client, String)> {
         for address in candidates.iter().filter(|a| !tried.contains(*a)).cloned().collect::<Vec<_>>() {
             tried.push(address.clone());
             let client = api::Client::new(&device.ca_pem, &address, device.port).map_err(Fail::general)?;
-            // Any answer over the pinned connection will do (a device from
-            // before /device-ca.pem answers 404).
             match client.call("GET", "/device-ca.pem", None, None) {
-                Ok(r) if r.status == 200 || r.status == 404 => {
+                Ok(r) if r.status == 200 => {
                     if round == 1 || !device.addresses.contains(&address) {
                         let mut addresses = vec![address.clone()];
                         addresses.extend(device.addresses.iter().filter(|a| **a != address).cloned());
@@ -267,150 +280,55 @@ fn split_port(target: &str) -> (String, u16) {
 
 fn short_name(host: &str) -> String { host.trim_end_matches('.').trim_end_matches(".local").to_string() }
 
-/// First contact: find the device, show its CA fingerprint and pin it once
-/// the user confirms it matches Stephania Connect.
-fn first_contact(target: Option<&str>, o: &Opts) -> Result<Device> {
-    let (host, addresses, port) = match target {
-        Some(t) => {
-            let (t, port) = split_port(t);
-            if t.parse::<std::net::IpAddr>().is_ok() {
-                (String::new(), vec![t.clone()], port)
-            } else {
-                let host = if t.ends_with(".local") { t.clone() } else { format!("{t}.local") };
-                let mut addresses = discover::resolve(&host);
-                addresses.push(host.clone());
-                (host, addresses, port)
-            }
-        }
-        None => {
-            eprintln!("Looking for Stephania devices on the LAN…");
-            let found = discover::browse(Duration::from_secs(4));
-            let pick = match found.len() {
-                0 => return Err(Fail(2, "no Stephania device found on the LAN (give its name or address)".into())),
-                1 => found[0].clone(),
-                _ => {
-                    for (i, f) in found.iter().enumerate() {
-                        eprintln!("  {}. {} ({})", i + 1, f.host, f.addresses.join(", "));
-                    }
-                    let n: usize = read_line("Device number: ")?.parse().map_err(|_| Fail::general("not a number"))?;
-                    found.get(n.wrapping_sub(1)).cloned().ok_or_else(|| Fail::general("no such device"))?
-                }
-            };
-            (pick.host, pick.addresses, pick.port)
-        }
-    };
-    let label = if host.is_empty() { addresses[0].clone() } else { host.clone() };
-    let (address, ca_pem) = addresses.iter()
-        .find_map(|a| api::fetch_ca_unverified(a, port).ok().map(|pem| (a.clone(), pem)))
-        .ok_or_else(|| Fail::unreachable_at(&label, &addresses))?;
-    let der = api::pem_to_der(&ca_pem).ok_or_else(|| Fail::general("the device sent no certificate"))?;
-    let sha = api::sha256_hex(&der);
-    let fingerprint = api::short_fingerprint(&sha);
-    eprintln!("Device {label} ({address})");
-    eprintln!("Certificate fingerprint: {fingerprint}");
-    match &o.trust {
-        Some(given) => {
-            let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
-            if norm(given) != norm(&fingerprint) {
-                return Err(Fail(3, "fingerprint does not match --trust: refusing".into()));
-            }
-        }
-        None => {
-            eprintln!("Compare it with the fingerprint on the device screen in Stephania Connect.");
-            let answer = read_line("Does it match? [y/N] ")?;
-            if !matches!(answer.as_str(), "y" | "Y" | "yes" | "Yes") {
-                return Err(Fail(3, "not trusted".into()));
-            }
-        }
-    }
-    let name = if host.is_empty() { address.clone() } else { short_name(&host) };
-    let mut all_addresses = vec![address.clone()];
-    all_addresses.extend(addresses.into_iter().filter(|a| *a != address && a.parse::<std::net::IpAddr>().is_ok()));
-    Ok(Device { name, host, addresses: all_addresses, port, ca_sha256: sha, ca_pem })
+/// A device reached over the pinned connection with an approved token.
+struct Session {
+    device: Device,
+    address: String,
+    grant: Grant,
 }
 
-// --- Sessions ---------------------------------------------------------------
-
-fn sign_in(client: &api::Client, device: &Device, o: &Opts) -> Result<Session> {
-    for attempt in 0..3 {
-        let username = match (&o.username, std::env::var("STEPHCTL_USERNAME").ok()) {
-            (Some(u), _) => u.clone(),
-            (None, Some(u)) if !u.is_empty() => u,
-            _ => read_line(&format!("Studio account on {}: ", device.name))?,
-        };
-        let password = if o.password_stdin {
-            let mut line = String::new();
-            std::io::stdin().lock().read_line(&mut line).map_err(|e| Fail::general(e.to_string()))?;
-            line.trim_end_matches(['\r', '\n']).to_string()
-        } else {
-            read_secret("Password: ")?
-        };
-        let r = client.call("POST", "/api/v1/auth/session", Some(&json!({"username": username, "password": password})), None)
-            .map_err(|_| Fail::unreachable(&device.name))?;
-        match r.status {
-            201 => {
-                let cookie = r.set_cookie.clone().ok_or_else(|| Fail::general("the device sent no session"))?;
-                let session = Session {
-                    cookie,
-                    csrf_token: r.body["csrf_token"].as_str().unwrap_or_default().to_string(),
-                    expires_at_unix: r.body["expires_at_unix"].as_u64().unwrap_or(0),
-                    username: username.clone(),
-                    ..Session::default()
-                };
-                store::save_session(&device.name, &session).map_err(Fail::general)?;
-                if r.body["user"]["role"].as_str() != Some("admin") {
-                    eprintln!("Signed in as {username}, who is not an admin: maintenance needs an admin account.");
-                } else {
-                    eprintln!("Signed in to {} as {username}.", device.name);
-                }
-                return Ok(session);
-            }
-            429 => return Err(Fail::general(format!("too many failed sign-ins, try again in {} s", r.retry_after.unwrap_or(60)))),
-            401 if attempt < 2 && !o.password_stdin && o.username.is_none() => eprintln!("Unknown user or wrong password."),
-            401 => return Err(Fail::general("unknown user or wrong password")),
-            s => return Err(Fail::general(format!("sign-in failed ({s}: {})", r.error_code()))),
-        }
+impl Session {
+    /// One call with the approval; exit 2 when the device does not answer.
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<api::Response> {
+        self.grant.call(method, path, body).map_err(|_| Fail::unreachable(&self.device.name))
     }
-    Err(Fail::general("unknown user or wrong password"))
-}
 
-/// The saved pairing or session, or a new sign-in when it is missing or expired.
-fn session(client: &api::Client, device: &Device, o: &Opts) -> Result<Session> {
-    match store::load_session(&device.name) {
-        Some(s) if s.token.is_some() || s.expires_at_unix > now() + 30 => Ok(s),
-        _ => sign_in(client, device, o),
+    /// One GET that must answer 200.
+    fn read(&self, path: &str, what: &str) -> Result<Value> {
+        let r = self.call("GET", path, None)?;
+        if r.status != 200 {
+            return Err(Fail::general(format!("{what} failed ({}: {})", r.status, r.error_code())));
+        }
+        Ok(r.body)
     }
 }
 
-/// One authenticated call; signs in again once if the session was rejected.
-fn authed(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, method: &str, path: &str, body: Option<&Value>) -> Result<api::Response> {
-    for _ in 0..2 {
-        let r = client.call(method, path, body, Some(s.auth())).map_err(|_| Fail::unreachable(&device.name))?;
-        if r.status == 401 && r.error_code() != "invalid_code" && s.token.is_some() {
-            return Err(Fail::unpaired());
+/// Reaches the device and has the owner allow `scope` in Stephania Connect.
+fn open(given: Option<&str>, scope: Scope) -> Result<Session> {
+    match target(given)? {
+        Target::Known(mut device) => {
+            let (client, address) = connect(&mut device)?;
+            let grant = approval::request(client, scope, &device.name).map_err(refused)?;
+            Ok(Session { device, address, grant })
         }
-        if r.status == 401 && r.error_code() != "invalid_code" {
-            store::delete_session(&device.name);
-            *s = sign_in(client, device, o)?;
-            continue;
+        Target::New { label, host, addresses, port } => {
+            let (address, ca_pem) = addresses.iter()
+                .find_map(|a| api::fetch_ca_unverified(a, port).ok().map(|pem| (a.clone(), pem)))
+                .ok_or_else(|| Fail::unreachable_at(&label, &addresses))?;
+            let der = api::pem_to_der(&ca_pem).ok_or_else(|| Fail::general("the device sent no certificate"))?;
+            let seen = api::sha256_hex(&der);
+            let client = api::Client::new(&ca_pem, &address, port).map_err(Fail::general)?;
+            forget_stale_pin();
+            let grant = approval::first_contact(client, scope, &label, &seen, pin_from_connect).map_err(refused)?;
+            let name = if host.is_empty() { address.clone() } else { short_name(&host) };
+            let mut all_addresses = vec![address.clone()];
+            all_addresses.extend(addresses.into_iter().filter(|a| *a != address && a.parse::<std::net::IpAddr>().is_ok()));
+            let device = Device { name, host, addresses: all_addresses, port, ca_sha256: seen, ca_pem };
+            store::upsert_device(device.clone()).map_err(Fail::general)?;
+            eprintln!("{} is now known as '{}'.", label, device.name);
+            Ok(Session { device, address, grant })
         }
-        if r.status == 403 && (r.error_code() == "forbidden_role" || r.error_code() == "forbidden") {
-            return Err(Fail::not_admin());
-        }
-        return Ok(r);
     }
-    Err(Fail::general("the device keeps refusing the session"))
-}
-
-// --- Commands ---------------------------------------------------------------
-
-/// The pairing Stephania Connect copied: given, on the clipboard, or typed.
-fn pairing_text(given: Option<&str>) -> Result<(String, bool)> {
-    if let Some(t) = given { return Ok((t.to_string(), false)); }
-    if let Some(t) = clipboard().filter(|t| t.trim().starts_with(pairing::PREFIX)) {
-        return Ok((t, true));
-    }
-    Ok((read_line("Pairing from Stephania Connect (Maintenance > Use from a Mac): ")?, false))
 }
 
 /// macOS shares the iPhone's clipboard (Universal Clipboard).
@@ -428,166 +346,59 @@ fn clear_clipboard() {
     }
 }
 
-/// Pins the device CA named in the pairing (no fingerprint to compare:
-/// Connect got it from the device over Bluetooth) and stores the token.
-fn pair(given: Option<&str>) -> Result<()> {
-    let (text, from_clipboard) = pairing_text(given)?;
-    let p = pairing::parse(&text).map_err(Fail::general)?;
-    let mut candidates = p.ips.clone();
-    candidates.push(p.host.clone());
-    let mut tried = Vec::new();
-    let mut found = None;
-    let mut other_ca = false;
-    for round in 0..2 {
-        for a in candidates.iter().filter(|a| !tried.contains(*a)).cloned().collect::<Vec<_>>() {
-            tried.push(a.clone());
-            let Ok(pem) = api::fetch_ca_unverified(&a, p.port) else { continue };
-            match api::pem_to_der(&pem).map(|der| api::sha256_hex(&der)) {
-                Some(sha) if sha == p.ca_sha256 => { found = Some((a, pem)); break; }
-                _ => other_ca = true,
+/// A pin left from an earlier first contact must not answer this one.
+fn forget_stale_pin() {
+    if clipboard().as_deref().and_then(approval::parse_pin).is_some() { clear_clipboard(); }
+}
+
+/// The pin Connect copies when the owner allows a first contact: from the
+/// shared clipboard on a Mac at a terminal, otherwise pasted on stdin.
+fn pin_from_connect(until: Instant) -> std::result::Result<String, Refused> {
+    if cfg!(target_os = "macos") && std::io::stdin().is_terminal() {
+        while Instant::now() < until {
+            if let Some(pin) = clipboard().as_deref().and_then(approval::parse_pin) {
+                clear_clipboard();
+                return Ok(pin);
             }
+            std::thread::sleep(Duration::from_millis(500));
         }
-        if found.is_some() || round == 1 { break; }
-        candidates = discover::resolve(&p.host);
+        return Err(Refused::TimedOut);
     }
-    let Some((address, ca_pem)) = found else {
-        return Err(if other_ca {
-            Fail(3, format!("something at {} answers with another certificate than the one Stephania Connect paired: refusing", p.host))
-        } else {
-            Fail::unreachable_at(&p.host, &tried)
-        });
-    };
-    let mut addresses = vec![address.clone()];
-    addresses.extend(p.ips.iter().filter(|a| **a != address).cloned());
-    let mut device = Device { name: short_name(&p.host), host: p.host.clone(), addresses, port: p.port, ca_sha256: p.ca_sha256.clone(), ca_pem };
-    let (client, _) = connect(&mut device)?;
-    let session = Session::paired(p.token.clone(), p.token_id.clone());
-    let r = client.call("GET", "/api/v1/maintenance", None, Some(session.auth())).map_err(|_| Fail::unreachable(&device.name))?;
-    match r.status {
-        200 => {}
-        401 => return Err(Fail::unpaired()),
-        s => return Err(Fail::general(format!("the device refused the pairing ({s}: {})", r.error_code()))),
-    }
-    store::delete_session(&device.name);
-    store::upsert_device(device.clone()).map_err(Fail::general)?;
-    store::save_session(&device.name, &session).map_err(Fail::general)?;
-    if from_clipboard { clear_clipboard(); }
-    eprintln!("Paired with {} ({address}). Next: stephctl ssh", device.name);
-    Ok(())
+    let line = read_line("Allow it in Stephania Connect, then paste the line it copied: ").map_err(|Fail(_, e)| Refused::Device(e))?;
+    approval::parse_pin(&line).ok_or(Refused::NotAPin)
 }
 
-fn login(target: Option<&str>, o: &Opts) -> Result<()> {
-    let existing = target.map_or_else(|| known(None).ok(), |t| known(Some(t)).ok());
-    let mut device = match existing {
-        Some(d) => d,
-        None => first_contact(target, o)?,
-    };
-    let (client, _) = connect(&mut device)?;
-    store::upsert_device(device.clone()).map_err(Fail::general)?;
-    sign_in(&client, &device, o)?;
-    Ok(())
-}
-
-fn logout(target: Option<&str>) -> Result<()> {
-    let mut device = known(target)?;
-    if let Some(s) = store::load_session(&device.name) {
-        if let Ok((client, _)) = connect(&mut device) {
-            // A paired token revokes itself; a Studio session ends.
-            let path = match &s.token_id { Some(id) => format!("/api/v1/credentials/lan-tokens/{id}"), None => "/api/v1/auth/session".into() };
-            let _ = client.call("DELETE", &path, None, Some(s.auth()));
-        }
-    }
-    store::delete_session(&device.name);
-    eprintln!("Signed out of {}.", device.name);
-    Ok(())
-}
+// --- Commands ---------------------------------------------------------------
 
 fn devices() -> Result<()> {
     let all = store::load_devices().map_err(Fail::general)?;
     if all.is_empty() {
-        println!("No devices. Run 'stephctl pair' with the pairing from Stephania Connect (Maintenance > Use from a Mac).");
+        println!("No devices yet. Any command finds one on the LAN, e.g. 'stephctl metrics'.");
         return Ok(());
     }
     for d in all {
-        let session = match store::load_session(&d.name) {
-            Some(s) if s.token.is_some() => "paired".to_string(),
-            Some(s) if s.expires_at_unix > now() => format!("signed in as {}", s.username),
-            _ => "signed out".to_string(),
-        };
         let host = if d.host.is_empty() { "-" } else { &d.host };
-        println!("{}  {}  {}:{}  {}  {}", d.name, host, d.addresses.first().map(String::as_str).unwrap_or("-"), d.port,
-            api::short_fingerprint(&d.ca_sha256), session);
+        println!("{}  {}  {}:{}", d.name, host, d.addresses.first().map(String::as_str).unwrap_or("-"), d.port);
     }
     Ok(())
 }
 
-fn forget(target: &str) -> Result<()> {
-    let device = known(Some(target))?;
-    store::delete_session(&device.name);
+fn forget(given: &str) -> Result<()> {
+    let Target::Known(device) = target(Some(given))? else {
+        return Err(Fail::general(format!("{given} is not known")));
+    };
     store::remove_device(&device.name).map_err(Fail::general)?;
-    eprintln!("Forgot {} (its pin and session).", device.name);
+    eprintln!("Forgot {} (its pinned certificate).", device.name);
     Ok(())
-}
-
-fn window(target: Option<&str>, close: bool, revoke: Option<u64>) -> Result<()> {
-    let o = Opts::default();
-    let mut device = known(target)?;
-    let (client, _) = connect(&mut device)?;
-    let mut s = session(&client, &device, &o)?;
-    if let Some(serial) = revoke {
-        let r = authed(&client, &device, &o, &mut s, "DELETE", &format!("/api/v1/maintenance/certificates/{serial}"), None)?;
-        return match (r.status, r.error_code()) {
-            (204, _) => { println!("Certificate {serial} revoked: it starts no new session (close the window to end running ones)."); Ok(()) }
-            (404, _) => Err(Fail::general(format!("the open window issued no certificate {serial}"))),
-            (409, _) => Err(Fail::general("no maintenance window is open")),
-            (403, _) => Err(Fail::not_admin()),
-            (st, code) => Err(Fail::general(format!("could not revoke certificate {serial} ({st}: {code})"))),
-        };
-    }
-    if close {
-        let r = authed(&client, &device, &o, &mut s, "DELETE", "/api/v1/maintenance/window", None)?;
-        if r.status != 204 {
-            return Err(Fail::general(format!("could not close the window ({}: {})", r.status, r.error_code())));
-        }
-        println!("Maintenance window closed.");
-        return Ok(());
-    }
-    let r = authed(&client, &device, &o, &mut s, "GET", "/api/v1/maintenance", None)?;
-    if r.status != 200 {
-        return Err(Fail::general(format!("maintenance status failed ({}: {})", r.status, r.error_code())));
-    }
-    match r.body.get("window").filter(|w| !w.is_null() && r.body["open"] == json!(true)) {
-        None => println!("No maintenance window is open."),
-        Some(w) => {
-            let left = |k: &str| w[k].as_u64().map(|t| t.saturating_sub(now())).unwrap_or(0);
-            println!("{} window {} opened by {}; new sessions for {} s, sessions end in {} s.",
-                if w["root"] == json!(true) { "Root" } else { "Maintenance" },
-                w["window_id"].as_str().unwrap_or("?"), w["actor"].as_str().unwrap_or("?"), left("expires_at"), left("sessions_end_at"));
-            for c in w["certificates"].as_array().into_iter().flatten() {
-                let state = if c["revoked"] == json!(true) { "revoked".to_string() }
-                    else { format!("valid for {} s", c["valid_before"].as_u64().map(|t| t.saturating_sub(now())).unwrap_or(0)) };
-                println!("  certificate {}: {state}", c["serial"].as_u64().unwrap_or(0));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// One authenticated GET that must answer 200.
-fn read_json(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, path: &str, what: &str) -> Result<Value> {
-    let r = authed(client, device, o, s, "GET", path, None)?;
-    if r.status != 200 {
-        return Err(Fail::general(format!("{what} failed ({}: {})", r.status, r.error_code())));
-    }
-    Ok(r.body)
 }
 
 /// `metrics [<device>] [<names>]`: one argument is a known device if it
 /// names one, metric names otherwise.
 fn metrics_args(o: &Opts) -> Result<(Option<&str>, Option<Vec<String>>)> {
+    let known = |t: &str| store::load_devices().unwrap_or_default().iter().any(|d| matches(d, t));
     match o.positional.as_slice() {
         [] => Ok((None, None)),
-        [one] if known(Some(one.as_str())).is_ok() => Ok((Some(one.as_str()), None)),
+        [one] if known(one) => Ok((Some(one.as_str()), None)),
         [one] => telemetry::metric_names(one).map(|names| (None, Some(names)))
             .map_err(|e| Fail::general(format!("{one} is neither a known device nor metric names: {e}"))),
         [device, names] => Ok((Some(device.as_str()), Some(telemetry::metric_names(names).map_err(Fail::general)?))),
@@ -596,30 +407,28 @@ fn metrics_args(o: &Opts) -> Result<(Option<&str>, Option<Vec<String>>)> {
 }
 
 /// Current values, or a summary of the history of the named metrics;
-/// with `--watch` again every 2 s until interrupted.
+/// with `--watch` again every 2 s until interrupted (one approval).
 fn metrics(o: &Opts) -> Result<()> {
-    let (target, names) = metrics_args(o)?;
+    let (given, names) = metrics_args(o)?;
     if o.range.is_some() && names.is_none() {
         return Err(Fail::general("--range needs metric names: stephctl metrics <name>[,<name>…] --range 1h"));
     }
     let range = o.range.unwrap_or(telemetry::Range::H1);
-    let mut device = known(target)?;
-    let (client, _) = connect(&mut device)?;
-    let mut s = session(&client, &device, o)?;
+    let s = open(given, Scope::Status)?;
     let tty = std::io::stdout().is_terminal();
     loop {
         let text = match &names {
             None => {
-                let current = read_json(&client, &device, o, &mut s, "/api/v1/telemetry", "reading the metrics")?;
+                let current = s.read("/api/v1/telemetry", "reading the metrics")?;
                 if o.json { format!("{current:#}\n") } else { telemetry::current(&current) }
             }
             Some(names) => {
                 let path = format!("/api/v1/telemetry/series?metrics={}&range={}", names.join(","), range.as_str());
-                let series = read_json(&client, &device, o, &mut s, &path, "reading the history")?;
+                let series = s.read(&path, "reading the history")?;
                 if o.json {
                     format!("{series:#}\n")
                 } else {
-                    let current = read_json(&client, &device, o, &mut s, "/api/v1/telemetry", "reading the metrics")?;
+                    let current = s.read("/api/v1/telemetry", "reading the metrics")?;
                     telemetry::summary(&series, &current, names, range.as_str()).map_err(Fail::general)?
                 }
             }
@@ -639,42 +448,25 @@ fn metrics(o: &Opts) -> Result<()> {
     }
 }
 
-/// The activity log, newest first (admin accounts and paired computers).
-fn activity(target: Option<&str>, o: &Opts) -> Result<()> {
-    let mut device = known(target)?;
-    let (client, _) = connect(&mut device)?;
-    let mut s = session(&client, &device, o)?;
+/// The activity log, newest first.
+fn activity(given: Option<&str>, o: &Opts) -> Result<()> {
+    let s = open(given, Scope::Status)?;
     let limit = o.limit.unwrap_or(100);
     let path = match &o.kind {
         Some(kind) => format!("/api/v1/activity?limit={limit}&kind={kind}"),
         None => format!("/api/v1/activity?limit={limit}"),
     };
-    let body = match read_json(&client, &device, o, &mut s, &path, "reading the activity log") {
-        Err(Fail(5, _)) => return Err(Fail(5, "this account cannot read the activity log (admins only)".into())),
-        other => other?,
-    };
+    let body = s.read(&path, "reading the activity log")?;
     print!("{}", if o.json { format!("{body:#}\n") } else { telemetry::activity(&body) });
     Ok(())
 }
 
-/// This stephctl, every known device, and the latest release.
+/// This stephctl and the latest release (devices: stephctl update device --check).
 fn version() -> Result<()> {
-    let latest = release::latest();
-    match &latest {
-        Ok(l) if release::newer(l, release::VERSION) => println!("stephctl {}  (update: {l})", release::VERSION),
+    match release::latest() {
+        Ok(l) if release::newer(&l, release::VERSION) => println!("stephctl {}  (update: {l}, stephctl update stephctl)", release::VERSION),
         Ok(_) => println!("stephctl {}  (latest)", release::VERSION),
         Err(e) => println!("stephctl {}  (latest release unknown: {e})", release::VERSION),
-    }
-    let o = Opts::default();
-    for mut device in store::load_devices().map_err(Fail::general)? {
-        let line = connect(&mut device).and_then(|(client, _)| {
-            let mut s = session(&client, &device, &o)?;
-            read_json(&client, &device, &o, &mut s, "/api/v1/system/update", "reading the update state")
-        });
-        match line {
-            Ok(u) => println!("{}  {}", device.name, device::line(&u)),
-            Err(Fail(_, e)) => println!("{}  ({e})", device.name),
-        }
     }
     Ok(())
 }
@@ -709,8 +501,8 @@ fn update(o: &Opts) -> Result<()> {
         Some(names) => update_device(Some(names[0].as_str()), o),
         None => {
             let all = store::load_devices().map_err(Fail::general)?;
-            if all.is_empty() && !cli {
-                return Err(Fail::general("no device yet: run 'stephctl pair' with the pairing from Stephania Connect"));
+            if all.is_empty() {
+                return if cli { Ok(()) } else { update_device(None, o) };
             }
             for d in all { update_device(Some(d.name.as_str()), o)?; }
             Ok(())
@@ -735,37 +527,32 @@ fn update_stephctl(check: bool) -> Result<()> {
 }
 
 /// The device's software (docs/UPDATE.md "Updating from the network").
-fn update_device(target: Option<&str>, o: &Opts) -> Result<()> {
-    let mut device = known(target)?;
-    let (client, _) = connect(&mut device)?;
-    let mut s = session(&client, &device, o)?;
+fn update_device(given: Option<&str>, o: &Opts) -> Result<()> {
+    let s = open(given, Scope::Update)?;
     let path = if o.check { "/api/v1/system/update/check" } else { "/api/v1/system/update" };
-    let r = match authed(&client, &device, o, &mut s, "POST", path, None) {
-        Err(Fail(5, _)) => return Err(Fail(5, "this account cannot update the device (admins only)".into())),
-        other => other?,
-    };
+    let r = s.call("POST", path, None)?;
     match r.status {
         202 => {}
-        409 => eprintln!("An update or check is already running on {}; following it.", device.name),
-        _ => return Err(Fail::general(format!("{} did not start the update ({}: {})", device.name, r.status, r.error_code()))),
+        409 => eprintln!("An update or check is already running on {}; following it.", s.device.name),
+        _ => return Err(Fail::general(format!("{} did not start the update ({}: {})", s.device.name, r.status, r.error_code()))),
     }
     if o.no_wait {
-        println!("Started on {}. Follow it with: stephctl version", device.name);
+        println!("Started on {}. Stephania Connect shows its progress (Software update).", s.device.name);
         return Ok(());
     }
-    follow(&client, &device, o, &mut s, o.check)
+    follow(&s, o.check)
 }
 
 /// Prints each new state until the check ends, the update fails, or the
 /// device is back on the new version (at most 20 minutes in all). The
 /// first answers may still be the previous state: the device starts the
-/// job a moment after accepting it.
-fn follow(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, check: bool) -> Result<()> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20 * 60);
+/// job a moment after accepting it. The approval outlives the restart.
+fn follow(s: &Session, check: bool) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(20 * 60);
     let (mut last, mut polls, mut started, mut restarting) = (String::new(), 0u32, false, false);
-    while std::time::Instant::now() < deadline {
+    while Instant::now() < deadline {
         std::thread::sleep(Duration::from_secs(2));
-        let u = match read_json(client, device, o, s, "/api/v1/system/update", "reading the update state") {
+        let u = match s.read("/api/v1/system/update", "reading the update state") {
             Ok(u) => u,
             // Unreachable while it restarts into the new version.
             Err(Fail(2, _)) if restarting => continue,
@@ -788,13 +575,11 @@ fn follow(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, chec
             _ => {}
         }
     }
-    Err(Fail::general(format!("no result after 20 minutes; see 'stephctl version' ({})", device.name)))
+    Err(Fail::general(format!("no result after 20 minutes ({}); Stephania Connect shows the state (Software update)", s.device.name)))
 }
 
 /// A window and a certificate for one `ssh`/`scp` run.
 struct Access {
-    window_id: String,
-    opened: bool,
     user: String,
     port: u16,
     certificate: String,
@@ -831,79 +616,38 @@ fn key_line(line: &str, kind: &str) -> bool {
         && comment.chars().all(|c| !c.is_control())
 }
 
-/// Uses the open window of the requested level, or opens one with a code
-/// from Stephania Connect; then has `key` certified.
-fn access(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, key: &sshkey::Key) -> Result<Access> {
-    for _ in 0..2 {
-        let status = authed(client, device, o, s, "GET", "/api/v1/maintenance", None)?;
-        if status.status != 200 {
-            return Err(Fail::general(format!("maintenance status failed ({}: {})", status.status, status.error_code())));
-        }
-        let open = status.body.get("window").filter(|w| !w.is_null() && status.body["open"] == json!(true)).cloned();
-        let (window_id, opened) = match open {
-            // The device shows the window id only to the account that opened it.
-            Some(w) if w["window_id"].as_str().is_none() => {
-                return Err(Fail::general(format!("a maintenance window opened by {} is open; only that account can use it",
-                    w["actor"].as_str().unwrap_or("another account"))));
-            }
-            Some(w) if (w["root"] == json!(true)) == o.root && w["accepting"] != json!(false) => (w["window_id"].as_str().unwrap_or_default().to_string(), false),
-            Some(w) => {
-                let level = if w["root"] == json!(true) { "root" } else { "maintenance" };
-                return Err(Fail::general(format!("a {level} window is open; close it first with 'stephctl window --close'")));
-            }
-            None => (open_window(client, device, o, s)?, true),
-        };
-        let r = authed(client, device, o, s, "POST", "/api/v1/maintenance/certificate",
-            Some(&json!({"window_id": window_id, "public_key": key.public_line(&format!("stephctl@{}", device.name))})))?;
-        match r.status {
-            200 => {
-                let port = std::env::var("STEPHCTL_SSH_PORT").ok().and_then(|p| p.parse().ok()).or_else(|| r.body["port"].as_u64().map(|p| p as u16)).unwrap_or(22);
-                let user = match std::env::var("STEPHCTL_SSH_USER").ok().filter(|u| !u.is_empty()) {
-                    Some(u) if login_name(&u) => u,
-                    Some(_) => return Err(Fail::general("STEPHCTL_SSH_USER is not a valid login name")),
-                    None => r.body["user"].as_str().unwrap_or("maint").to_string(),
-                };
-                return Access {
-                    window_id,
-                    opened,
-                    user,
-                    port,
-                    certificate: r.body["certificate"].as_str().unwrap_or_default().to_string(),
-                    host_ca: r.body["host_ca"].as_str().unwrap_or_default().to_string(),
-                }.checked(std::env::var("STEPHCTL_SSH_USER").is_ok_and(|u| !u.is_empty()));
-            }
-            409 => eprintln!("The maintenance window closed meanwhile."),
-            s => return Err(Fail::general(format!("certificate request failed ({s}: {})", r.error_code()))),
-        }
+/// Opens the window the approval covers (Connect sent the code with it)
+/// and has `key` certified.
+fn access(s: &Session, root: bool, key: &sshkey::Key) -> Result<Access> {
+    let r = s.call("POST", "/api/v1/maintenance/window", None)?;
+    let window_id = match (r.status, r.error_code()) {
+        (201, _) => r.body["window_id"].as_str().unwrap_or_default().to_string(),
+        (401, _) => return Err(Fail(4, "the device did not accept the code Stephania Connect sent (is the phone's clock right?); run it again".into())),
+        (429, _) => return Err(Fail(4, format!("too many refused codes, try again in {} s", r.retry_after.unwrap_or(60)))),
+        (409, _) => return Err(Fail(4, format!("{}: another maintenance window is open or this approval was used", r.error_code()))),
+        (503, code) => return Err(Fail::general(format!("the device could not open maintenance ({code})"))),
+        (st, code) => return Err(Fail::general(format!("opening the window failed ({st}: {code})"))),
+    };
+    if (r.body["root"] == serde_json::json!(true)) != root {
+        return Err(Fail::general("the device opened another kind of window than asked; refusing"));
     }
-    Err(Fail(4, "maintenance window closed".into()))
-}
-
-fn open_window(client: &api::Client, device: &Device, o: &Opts, s: &mut Session) -> Result<String> {
-    for attempt in 0..CODE_TRIES {
-        let code = match (&o.code, std::env::var("STEPHCTL_CODE").ok().filter(|c| !c.is_empty())) {
-            (Some(c), _) if attempt == 0 => c.clone(),
-            (None, Some(c)) if attempt == 0 => c,
-            (Some(_), _) | (None, Some(_)) => return Err(Fail(4, "code not accepted".into())),
-            // A root window needs the separate root code Connect shows.
-            _ => read_line(if o.root { "Root code from Stephania Connect: " } else { "Code from Stephania Connect: " })?,
-        };
-        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-        if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
-            eprintln!("The code has 6 digits.");
-            continue;
-        }
-        let r = authed(client, device, o, s, "POST", "/api/v1/maintenance/window", Some(&json!({"code": code, "root": o.root})))?;
-        match (r.status, r.error_code()) {
-            (201, _) => return Ok(r.body["window_id"].as_str().unwrap_or_default().to_string()),
-            (401, _) => eprintln!("{}", if o.root { "Code not accepted (a root window needs the Root code from Stephania Connect)." } else { "Code not accepted." }),
-            (429, _) => return Err(Fail(4, format!("too many wrong codes, try again in {} s", r.retry_after.unwrap_or(60)))),
-            (409, _) => return Err(Fail::general("another maintenance window was opened meanwhile; try again")),
-            (503, code) => return Err(Fail::general(format!("the device could not open maintenance ({code})"))),
-            (st, code) => return Err(Fail::general(format!("opening the window failed ({st}: {code})"))),
-        }
+    let r = s.call("POST", "/api/v1/maintenance/certificate",
+        Some(&serde_json::json!({"window_id": window_id, "public_key": key.public_line(&format!("stephctl@{}", s.device.name))})))?;
+    if r.status != 200 {
+        return Err(Fail(4, format!("certificate request failed ({}: {})", r.status, r.error_code())));
     }
-    Err(Fail(4, "code not accepted".into()))
+    let port = std::env::var("STEPHCTL_SSH_PORT").ok().and_then(|p| p.parse().ok()).or_else(|| r.body["port"].as_u64().map(|p| p as u16)).unwrap_or(22);
+    let user = match std::env::var("STEPHCTL_SSH_USER").ok().filter(|u| !u.is_empty()) {
+        Some(u) if login_name(&u) => u,
+        Some(_) => return Err(Fail::general("STEPHCTL_SSH_USER is not a valid login name")),
+        None => r.body["user"].as_str().unwrap_or("maint").to_string(),
+    };
+    Access {
+        user,
+        port,
+        certificate: r.body["certificate"].as_str().unwrap_or_default().to_string(),
+        host_ca: r.body["host_ca"].as_str().unwrap_or_default().to_string(),
+    }.checked(std::env::var("STEPHCTL_SSH_USER").is_ok_and(|u| !u.is_empty()))
 }
 
 /// A 0700 directory for the key, the certificate and `known_hosts`;
@@ -988,39 +732,33 @@ fn host_for_ssh(address: &str) -> String {
     if address.contains(':') { format!("[{address}]") } else { address.to_string() }
 }
 
-/// Signs in, gets a window and a certificate, and runs `program` with the
-/// options plus `tail(user, address)`. Closes a window it opened unless
-/// `--keep-window`.
-fn with_access(device: &mut Device, o: &Opts, program: &str, port_flag: &str, tail: impl FnOnce(&str, &str) -> Vec<String>) -> Result<ExitCode> {
+/// Has the owner allow a maintenance (or root) session, opens its window,
+/// gets a certificate, runs `program` with the options plus
+/// `tail(user, address)`, and closes the window afterwards.
+fn with_access(given: Option<&str>, o: &Opts, program: &str, port_flag: &str, tail: impl FnOnce(&str, &str) -> Vec<String>) -> Result<ExitCode> {
     let bin = find_program(program).ok_or(Fail(6, "OpenSSH client not found in PATH".into()))?;
-    let (client, address) = connect(device)?;
-    let mut s = session(&client, device, o)?;
+    let s = open(given, if o.root { Scope::MaintenanceRoot } else { Scope::Maintenance })?;
     let key = sshkey::Key::generate().map_err(Fail::general)?;
-    let a = access(&client, device, o, &mut s, &key)?;
-    let mut pem = key.private_pem(&format!("stephctl@{}", device.name)).map_err(Fail::general)?;
+    let a = access(&s, o.root, &key)?;
+    let mut pem = key.private_pem(&format!("stephctl@{}", s.device.name)).map_err(Fail::general)?;
     drop(key);
     let scratch = Scratch::new()?;
-    let options = ssh_options(&scratch, device, &address, &a, &pem);
+    let options = ssh_options(&scratch, &s.device, &s.address, &a, &pem);
     // SAFETY: zeroing ASCII bytes keeps the String valid UTF-8.
     unsafe { pem.as_bytes_mut().fill(b'0') };
     let mut args = options?;
     args.push(port_flag.into());
     args.push(a.port.to_string());
-    args.extend(tail(&a.user, &address));
-    let status = std::process::Command::new(&bin).args(&args).status().map_err(|e| Fail(6, format!("{}: {e}", bin.display())))?;
+    args.extend(tail(&a.user, &s.address));
+    let status = std::process::Command::new(&bin).args(&args).status().map_err(|e| Fail(6, format!("{}: {e}", bin.display())));
     drop(scratch);
-    if a.opened && !o.keep_window {
-        let _ = authed(&client, device, o, &mut s, "DELETE", "/api/v1/maintenance/window", None);
-    } else if a.opened {
-        eprintln!("Window {} stays open ('stephctl window --close' ends it).", a.window_id);
-    }
-    Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+    let _ = s.call("DELETE", "/api/v1/maintenance/window", None);
+    Ok(ExitCode::from(status?.code().unwrap_or(1).clamp(0, 255) as u8))
 }
 
-fn ssh(target: Option<&str>, o: &Opts) -> Result<ExitCode> {
-    let mut device = known(target)?;
+fn ssh(given: Option<&str>, o: &Opts) -> Result<ExitCode> {
     let remote = o.remote.clone();
-    with_access(&mut device, o, "ssh", "-p", move |user, address| {
+    with_access(given, o, "ssh", "-p", move |user, address| {
         // "--" before the destination: nothing after it is an option.
         let mut tail = vec!["-l".to_string(), user.to_string(), "--".into(), address.to_string()];
         tail.extend(remote);
@@ -1053,10 +791,9 @@ fn cp(o: &Opts) -> Result<ExitCode> {
     if targets.windows(2).any(|w| w[0] != w[1]) {
         return Err(Fail::general("copy to or from one device at a time"));
     }
-    let mut device = known(targets[0])?;
     let positional = o.positional.clone();
     let last = positional.len() - 1;
-    with_access(&mut device, o, "scp", "-P", move |user, address| {
+    with_access(targets[0], o, "scp", "-P", move |user, address| {
         let host = host_for_ssh(address);
         // Legacy SCP protocol: the device's sshd has no SFTP subsystem.
         // "--": no local or remote name is read as an option.
@@ -1080,22 +817,19 @@ mod tests {
 
     #[test]
     fn options_and_remote_command() {
-        let args: Vec<String> = ["dev", "--root", "--code", "123456", "--", "steph", "status"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["dev", "--root", "--", "steph", "status"].iter().map(|s| s.to_string()).collect();
         let o = parse(&args).ok().unwrap();
         assert_eq!(o.positional, ["dev"]);
         assert!(o.root);
-        assert_eq!(o.code.as_deref(), Some("123456"));
         assert_eq!(o.remote, ["steph", "status"]);
     }
 
     #[test]
-    fn revoke_takes_a_positive_serial() {
+    fn credentials_options_are_gone() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse(&args(&["dev", "--revoke", "12"])).ok().unwrap().revoke, Some(12));
-        for bad in ["0", "-1", "x"] {
-            assert!(parse(&args(&["--revoke", bad])).is_err(), "{bad}");
+        for gone in ["--code", "--username", "--password-stdin", "--trust", "--keep-window", "--revoke", "--close"] {
+            assert!(parse(&args(&[gone, "x"])).is_err(), "{gone}");
         }
-        assert!(parse(&args(&["--revoke"])).is_err());
     }
 
     #[test]
@@ -1114,8 +848,7 @@ mod tests {
 
     #[test]
     fn device_supplied_fields_are_checked() {
-        let a = |user: &str, cert: &str, ca: &str| Access { window_id: "w".into(), opened: false, user: user.into(), port: 22,
-            certificate: cert.into(), host_ca: ca.into() };
+        let a = |user: &str, cert: &str, ca: &str| Access { user: user.into(), port: 22, certificate: cert.into(), host_ca: ca.into() };
         let cert = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaA== stephania";
         let ca = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 stephania-host-ca";
         assert!(a("maint", cert, ca).checked(false).is_ok());
@@ -1147,5 +880,14 @@ mod tests {
         assert_eq!(remote_part("stephania-8f21:/var/log", &all), Some((Some("stephania-8f21"), "/var/log")));
         assert_eq!(remote_part("bundle.raucb", &all), None);
         assert_eq!(remote_part("other:/x", &all), None);
+    }
+
+    #[test]
+    fn every_refusal_says_what_to_do() {
+        assert_eq!(refused(Refused::OtherDevice).0, 3, "an impostor is a pin failure");
+        assert_eq!(refused(Refused::NotAPin).0, 3);
+        for r in [Refused::Denied, Refused::Conflict, Refused::TimedOut] {
+            assert_eq!(refused(r).0, 5);
+        }
     }
 }

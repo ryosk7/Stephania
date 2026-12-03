@@ -298,11 +298,11 @@ maintenance routes. Disabling, deleting or changing an account (role,
 password) closes the window it opened, which stops sshd and ends its
 sessions.
 
-`stephctl login` gets the device CA from the unauthenticated
-`GET /device-ca.pem` (`/ca.pem` on devices from before the PC CA; the TLS
-server also sends it in its chain) and shows its fingerprint before
-trusting it. It sends no TLS server name, so the device always answers
-with the device CA chain (docs/AUTH.md).
+A first contact from stephctl gets the device CA from the unauthenticated
+`GET /device-ca.pem` (the TLS server also sends it in its chain) and
+trusts it only once it matches the pin Connect hands over with its
+approval (docs/AUTH.md "Approvals"). It sends no TLS server name, so the
+device always answers with the device CA chain (docs/AUTH.md).
 
 ### Stephania Connect (changes)
 
@@ -344,83 +344,63 @@ trust store), `ssh-key` for key generation and certificates, and mDNS
 discovery. It wraps the system `ssh`/`scp` rather than implementing SSH.
 Released with each `v*` tag next to the OS image.
 
+It keeps no credential: no password, token or key, in no keychain and no
+file. Each command that reaches a device asks the device for one
+operation, prints "Allow it in Stephania Connect", and waits until the
+owner allows it in Connect (docs/AUTH.md "Approvals"). The token it made
+for that lives in memory and ends with the command (or after an hour).
+
 ### Commands
 
 ```text
-stephctl pair [<pairing>]          pair with the string Connect copied (no password)
-stephctl login [<device>]          trust a device and sign in to it
-stephctl logout [<device>]         forget the session or revoke the pairing (keeps the CA pin)
-stephctl devices                   list known devices, session state
 stephctl ssh [<device>] [--root] [-- <command…>]   open a maintenance shell or run a command
-stephctl cp <src> <dst>            copy files (scp syntax; device:path)
-stephctl window [<device>] [--close | --revoke <serial>]
-                                   show or close the current window (with its
-                                   certificates), or revoke one certificate
-stephctl forget <device>           remove the device, its pin and session
+stephctl cp [--root] <src…> <dst>  copy files (scp syntax; device:path)
 stephctl metrics [<device>] [<name>[,<name>…] [--range <r>]] [--watch] [--json]
                                    current metrics, or a summary of their history
 stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
                                    the activity log, newest first
+stephctl update [stephctl | device [<device>]] [--check] [--no-wait]
+stephctl version                   this stephctl and the latest release
+stephctl devices                   list known devices
+stephctl forget <device>           remove the device's pinned certificate
 ```
+
+| Command | Asks Connect for |
+|---|---|
+| `metrics`, `activity` | `status`: see the device status, metrics and activity log |
+| `update device` | `update`: update the device software |
+| `ssh`, `cp` | `maintenance`: open a maintenance session |
+| `ssh --root`, `cp --root` | `maintenance_root`: open a root session |
 
 `<device>` is a name from `stephctl devices`, a `<host>.local` name or an
-address. With one known device it can be left out; with none, `login`
+address. With one known device it can be left out; with none, stephctl
 browses `_stephania._tcp` and lists what it finds.
 
-### `stephctl pair`
+### First contact
 
-The way to start. Connect's "Use from a Mac" copies
-
-```text
-stephania-pair:1?host=<host>.local[&ip=<address>…]&port=<port>&ca=<sha256>&token=t3b_<64 hex>&id=<8 hex>
-```
-
-(examples and refused variants: `contracts/fixtures/pairing/v1.json`,
-tested by both Connect and stephctl). `stephctl pair` reads it from the
-argument, the macOS clipboard or a prompt, and checks every field's shape
-(only `.local` names, only private, link-local or ULA addresses). It
-fetches `/device-ca.pem` from the listed addresses (then mDNS) and pins it
-only if its SHA-256 equals `ca`; something answering with another CA is
-refused (exit 3). It then checks the token against the device and stores
-it like a session; a pairing read from the clipboard is cleared from it.
-
-The token is an enrolled owner token (docs/AUTH.md) of this computer
-alone: the device audits its maintenance as `owner`, and it is revoked by
-`stephctl logout`, by "Enrolled phones" in the Studio, or by a factory
-reset. The per-window code from Connect is still required for `ssh` and
-`cp`, so a copied pairing alone does not open a shell.
+A device stephctl has not pinned yet: it fetches `/device-ca.pem` without
+verifying it, sends its request with `first_contact: true` over a
+connection to that CA, and sends nothing else. When the owner allows it,
+Connect copies `stephania-pin:<sha256>` to the clipboard; on a Mac with
+the same Apple Account it arrives through Universal Clipboard and
+stephctl reads it (elsewhere, or without a terminal, it asks for the line
+to be pasted). If it names another certificate, something else answered:
+stephctl stops with exit 3 and its token was never sent. Otherwise it
+saves the pin in `~/.config/stephctl/devices.toml` (name, addresses,
+port, CA; public data) and goes on. Later connections fail hard if the CA
+changes (factory reset: `stephctl forget`).
 
 When the device does not answer, stephctl checks whether the OS routes its
 address into a VPN tunnel (Cloudflare WARP and similar clients route
 private ranges into theirs) and says so, with what to exclude.
 
-### `stephctl login`
-
-For Studio accounts.
-
-1. Resolve the device (mDNS, or the given name/address, port 9443).
-2. **First contact only:** fetch the CA certificate, compute its SHA-256
-   and print its first 16 bytes as 8 groups of 4 upper-case hex digits
-   (`shortFingerprint` in `packages/provisioning-client`). The
-   user compares it with the fingerprint on the device screen in Connect
-   and confirms. The pin is saved; later connections fail hard if the CA
-   changes (factory reset: `stephctl forget` and log in again).
-3. Ask for username and password (`POST /api/v1/auth/session`). The
-   account must be an admin to use `ssh`/`cp`.
-4. Keep the session value and CSRF token in the OS credential store
-   (macOS Keychain, Secret Service on Linux, Windows Credential Manager).
-   The Studio's limits apply (12 h idle, 7 days absolute).
-
-Files: `~/.config/stephctl/devices.toml` (name, addresses, port, CA pin;
-no secrets), per-OS equivalent on Windows.
-
 ### `stephctl ssh`
 
-1. Use the saved session; if it has expired, run the login prompt again.
-2. If no window of the requested level is open (`GET /maintenance`),
-   prompt `Code from Stephania Connect:` and `POST /maintenance/window`
-   (with `root: true` for `--root`; the prompt then asks for the
-   `Root code from Stephania Connect:`).
+1. Ask for `maintenance` (`maintenance_root` with `--root`) and wait for
+   Connect. Connect sends the maintenance code (or root code) with its
+   approval; nobody reads or types it.
+2. `POST /maintenance/window` with no body: the approval opens one window
+   with that code, which stephania-maint checks.
 3. Generate a fresh Ed25519 key pair in memory. Write the private key, the
    certificate and a `known_hosts` file into a new 0700 temporary
    directory.
@@ -443,18 +423,18 @@ no secrets), per-OS equivalent on Windows.
    well-formed key line, so a compromised device cannot pass options to
    the local `ssh` or add `known_hosts` entries. `--` keeps the address
    and anything after it from being read as options.
-6. When `ssh` exits, overwrite and delete the temporary directory. The
-   certificate expires within 5 minutes anyway.
+6. When `ssh` exits, overwrite and delete the temporary directory, close
+   the window and end the approval. The certificate expires within
+   5 minutes anyway.
 
-`stephctl cp` does the same with `scp`. `--keep-window` leaves the window
-open after exit; by default the CLI closes it when the last session it
-started ends.
+`stephctl cp` does the same with `scp`; each run is one approval and one
+window.
 
 ### `stephctl metrics` and `stephctl activity`
 
 Read-only views of what the device observes (docs/OBSERVABILITY.md),
-with the same pairing or session as the other commands; no maintenance
-window or code is needed.
+with a `status` approval; `--watch` keeps using it until Ctrl-C (at most
+an hour).
 
 - `stephctl metrics` prints the latest 1 s sample (`GET /telemetry`) as a
   table sorted by name, values in their units (KiB/MiB/GiB, B/s, %, °C,
@@ -470,26 +450,25 @@ window or code is needed.
 - `stephctl activity` prints the activity log (`GET /activity`), newest
   first: time (UTC), event and its data as `key=value` pairs. `--kind
   maintenance.` keeps events whose name starts with it; `--limit` takes
-  1 to 1000 (default 100). Admin accounts and paired computers only; an
-  operator account gets exit 5.
+  1 to 1000 (default 100).
 
 ### Versions and updates
 stephctl and the device's software come out together, in the same release.
-- `stephctl version`: this stephctl, each known device (installed version
-  and the state of its network update) and the latest release.
+- `stephctl version`: this stephctl and the latest release. The device's
+  version and update state are on Connect's Software update screen, or
+  `stephctl update device --check`.
 - `stephctl update`: stephctl first, then every known device, to the
   latest release. `stephctl update stephctl` and
   `stephctl update device [<device>]` do one of them; `--check` only
-  looks; `--no-wait` returns once the device has started.
+  looks; `--no-wait` returns once the device has started. The device part
+  asks Connect for `update`; the approval outlives the device's restart.
 - stephctl replaces itself only with a newer release whose SHA256SUMS is
   signed by the release key built into it (os/release/keys/), after the
   archive matched the signed hash and the new program reported that
-  version. On macOS the keychain asks once whether the new program may use
-  the stored pairing.
+  version. It stores nothing, so a new binary asks for nothing more.
 - The device downloads and installs its update itself and comes back on
   the new version, or on the old one if the new one is unhealthy
-  (docs/UPDATE.md "Updating from the network"). Admin accounts and paired
-  computers only (operators: exit 5).
+  (docs/UPDATE.md "Updating from the network").
 
 `--json` prints the API response as it is. Parameters are checked as the
 device checks them (range names, metric names `^[a-z0-9_.-]{1,64}$`, 1 to
@@ -501,10 +480,11 @@ any request.
 | Situation | Message (exit code) |
 |---|---|
 | CA does not match the pin | `device certificate changed: refusing (run 'stephctl forget' after a factory reset)` (3) |
-| Wrong code | `code not accepted` (4), up to 3 prompts |
-| Throttled | `too many wrong codes, try again in <n> s` (4) |
-| Not admin | `this account cannot open maintenance` (5); for `activity`, `this account cannot read the activity log (admins only)` (5) |
-| Window closed meanwhile | asks for a new code (4) |
+| First contact: the pin from Connect names another certificate | `the device that answered is not the one your phone knows: refusing (nothing was sent to it)` (3) |
+| Denied in Connect | `denied in Stephania Connect` (5) |
+| Two requests at once | `two requests reached the device at the same time, so it refused both …` (5) |
+| No answer within 2 minutes | `no answer from Stephania Connect within 2 minutes …` (5) |
+| The code Connect sent was refused | `the device did not accept the code Stephania Connect sent …` (4) |
 | `ssh` not found | `OpenSSH client not found in PATH` (6) |
 | Device unreachable | `cannot reach <device> on the LAN` (2) |
 
@@ -631,8 +611,8 @@ broker can read.
 - Disabling, deleting or changing the account that opened a window closes
   it.
 - One certificate can be revoked inside a window
-  (`DELETE /maintenance/certificates/{serial}`, `stephctl window --revoke
-  <serial>`): it starts no new session. Sessions it already started end
+  (`DELETE /maintenance/certificates/{serial}`, by an admin): it starts
+  no new session. Sessions it already started end
   when the window closes.
 - Factory reset (docs/AUTH.md) empties `/var/lib/stephania/maint` before
   stephania-maint starts: new CAs, new OTP secret, new host key, no KRL or
@@ -679,4 +659,4 @@ broker can read.
 - Ending the running sessions of a single revoked certificate (today they
   end with the window).
 - A Studio page for the maintenance window and its certificates (today:
-  `stephctl window` and the `/api/v1/events` stream).
+  the `/api/v1/events` stream and the activity log).
