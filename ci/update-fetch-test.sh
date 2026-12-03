@@ -46,9 +46,17 @@ cat >"$work/bin/rauc" <<'EOF'
 echo "rauc $* $(cat "$2")" >>"$FAKE_LOG"
 [ -z "${FAKE_RAUC_REFUSES:-}" ] || { echo "Installation error: $FAKE_RAUC_REFUSES" >&2; exit 1; }
 EOF
+# Parses reboot like systemd 257 (Debian trixie): a positional argument
+# is refused with "Too many arguments." (the device's 0.2.7 to 0.2.9 update
+# never restarted because of it); only --reboot-argument= is taken.
 cat >"$work/bin/systemctl" <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >>"$FAKE_LOG"
+if [ "$1" = reboot ]; then
+  shift
+  for a in "$@"; do case $a in --reboot-argument=*) ;; *) echo "Too many arguments." >&2; exit 1 ;; esac; done
+  [ -z "${FAKE_REBOOT_FAILS:-}" ] || { echo "Failed to reboot" >&2; exit 1; }
+fi
 EOF
 # macOS has no flock(1); the device (util-linux) does.
 command -v flock >/dev/null || printf '#!/bin/sh\nexit 0\n' >"$work/bin/flock"
@@ -91,7 +99,7 @@ run install install 0.2.6 v0.2.7
 check "install ends rebooting into the trial" test "$status:$(field state)" = 0:rebooting
 check "the bundle of that exact tag is downloaded over https" logged "https://example.test/o/r/releases/download/v0.2.7/stephania-os-pi5.raucb"
 check "rauc installs the downloaded bundle" logged "rauc install $d/state/bundle.raucb signed-bundle"
-check "it reboots once into the other slot" logged "systemctl reboot 0 tryboot"
+check "it reboots once into the other slot" logged "systemctl reboot --reboot-argument=0 tryboot"
 check "the size is reported" test "$(field size)" = 13
 check "the bundle does not stay on the data partition" test ! -e "$d/state/bundle.raucb"
 
@@ -99,6 +107,16 @@ run refused install 0.2.6 v0.2.7 FAKE_RAUC_REFUSES="streaming is active"
 check "a refused install fails with RAUC's reason" test "$status:$(field state):$(field message)" = "1:failed:Installation error: streaming is active"
 check "a refused install does not reboot" bash -c "! grep -q 'systemctl reboot' '$d/log'"
 check "a refused bundle is removed" test ! -e "$d/state/bundle.raucb"
+
+run noreboot install 0.2.6 v0.2.7 FAKE_REBOOT_FAILS=1
+check "a restart systemd refuses is reported, not left as rebooting" test "$status:$(field state)" = 1:failed
+check "and says the update did not start" bash -c "grep -q 'could not restart' '$d/state/state.json'"
+
+# The manual path (os/rauc/stephania-update) restarts the same way.
+d=$work/manual; mkdir -p "$d"; : >"$d/log"; echo bundle >"$d/b.raucb"; name=manual
+set +e; env PATH="$work/bin:$PATH" FAKE_LOG="$d/log" sh "$repo/os/rauc/stephania-update" "$d/b.raucb" >"$d/out" 2>&1; status=$?; set -e
+check "stephania-update installs and restarts into the trial" test "$status" = 0
+check "with the argument systemd takes" logged "systemctl reboot --reboot-argument=0 tryboot"
 
 run broken install 0.2.6 v0.2.7 FAKE_DOWNLOAD_FAILS=1
 check "a failed download is reported" test "$status:$(field state)" = 1:failed

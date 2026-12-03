@@ -23,7 +23,11 @@ bundle carries both boot images (`boot-a.vfat`, `boot-b.vfat`). RAUC has
 one image per slot class; the bundle's slot-install hook
 (`os/rauc/bundle-hook`, `[image.boot] hooks=install`) writes the image
 whose cmdline matches the target slot's bootname. A B install therefore
-boots `root=PARTLABEL=rootfs-b rauc.slot=B`. `os/release/assemble.sh`
+boots `root=PARTLABEL=rootfs-b rauc.slot=B`. After writing it, the hook writes
+`0 tryboot` to `/run/systemd/reboot-param`, so any next reboot starts the
+trial; devices on 0.2.9 or earlier, whose install scripts cannot restart
+into it (systemd 257 refuses their reboot argument), finish an update with
+a plain `steph reboot` in a maintenance session. `os/release/assemble.sh`
 refuses to bundle boot images that do not name their slot, and
 `os/release/verify.sh` checks the same in the published bundle.
 
@@ -40,7 +44,8 @@ refuses to bundle boot images that do not name their slot, and
    writes the inactive pair, then calls `set-primary B`. The backend does
    **not** switch permanently: it records B as pending and writes
    `[tryboot] boot_partition=3`; `[all]` still names A.
-3. `systemctl reboot '0 tryboot'`: the firmware boots partition 3 once.
+3. `systemctl reboot --reboot-argument='0 tryboot'` (systemd 257 refuses the
+   argument without the option): the firmware boots partition 3 once.
 4. `stephania-update-confirm.service` (`stephania-bootctl confirm`): booted from
    the pending slot via tryboot → local health (engine IPC answers, data
    writable; no network/HDMI dependency) → `rauc status mark-good booted`

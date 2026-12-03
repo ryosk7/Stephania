@@ -27,3 +27,11 @@ cap=$(blockdev --getsize64 "$dev" 2>/dev/null || stat -L -c %s "$dev")
 [ "$size" -le "$cap" ] || { echo "bundle hook: $img ($size bytes) does not fit $dev ($cap bytes)" >&2; exit 1; }
 echo "bundle hook: writing $img to $dev (${RAUC_SLOT_NAME:-boot}, slot ${RAUC_SLOT_BOOTNAME})"
 dd if="$src" of="$dev" bs=1M conv=fsync status=none
+# The boot slot is written last (the manifest lists it after rootfs): aim
+# the next reboot, whoever starts it, at the trial slot (systemd hands
+# /run/systemd/reboot-param to the kernel). The install scripts of 0.2.9
+# and earlier pass this argument in a form systemd 257 refuses, so on those
+# devices a plain reboot (steph reboot) must start the trial instead.
+# RAUC refuses to combine an install hook with a post-install hook, so this
+# runs here, after the write.
+printf '0 tryboot\n' >"${STEPHANIA_REBOOT_PARAM:-/run/systemd/reboot-param}"

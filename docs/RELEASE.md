@@ -139,6 +139,13 @@ builds are not checked for determinism. Pin a snapshot mirror
 
 ## Known issues in earlier releases
 
+- **v0.2.7 to v0.2.9:** an update from the network (or `steph update`)
+  installed the new release but never restarted into it: systemd 257
+  refuses the reboot argument as those releases pass it, so the device
+  stayed on the old version and reported "rebooting" for an hour. Update
+  once more to v0.2.10 or later (Connect, Software update), then run
+  `stephctl ssh -- steph reboot`: the v0.2.10 bundle aims that reboot at
+  the new version. From then on updates restart by themselves.
 - **v0.2.0 and earlier:** the update bundle carried slot A's boot image for
   both slots, so an A/B update booted the old root file system and rolled
   back. These bundles also fail the current `os/release/verify.sh`, which
