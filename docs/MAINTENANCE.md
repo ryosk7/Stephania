@@ -446,7 +446,8 @@ an hour).
   last of the averages, the highest maximum, and a sparkline of the
   averages (at most 60 characters). A name without data is an error that
   lists the metrics that have some. With one argument, a known device
-  name wins over a metric name.
+  name, a `<host>.local` name or an address is the device; anything else
+  is metric names.
 - `stephctl activity` prints the activity log (`GET /activity`), newest
   first: time (UTC), event and its data as `key=value` pairs. `--kind
   maintenance.` keeps events whose name starts with it; `--limit` takes

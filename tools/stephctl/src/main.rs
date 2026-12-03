@@ -392,13 +392,20 @@ fn forget(given: &str) -> Result<()> {
     Ok(())
 }
 
-/// `metrics [<device>] [<names>]`: one argument is a known device if it
-/// names one, metric names otherwise.
+/// A device argument that no metric name can be: `<host>.local` or an
+/// address, each with an optional `:port`.
+fn device_like(t: &str) -> bool {
+    let (host, _) = split_port(t.trim_end_matches('.'));
+    host.ends_with(".local") || host.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// `metrics [<device>] [<names>]`: one argument is a device if it names a
+/// known one or looks like one (device_like), metric names otherwise.
 fn metrics_args(o: &Opts) -> Result<(Option<&str>, Option<Vec<String>>)> {
     let known = |t: &str| store::load_devices().unwrap_or_default().iter().any(|d| matches(d, t));
     match o.positional.as_slice() {
         [] => Ok((None, None)),
-        [one] if known(one) => Ok((Some(one.as_str()), None)),
+        [one] if known(one) || device_like(one) => Ok((Some(one.as_str()), None)),
         [one] => telemetry::metric_names(one).map(|names| (None, Some(names)))
             .map_err(|e| Fail::general(format!("{one} is neither a known device nor metric names: {e}"))),
         [device, names] => Ok((Some(device.as_str()), Some(telemetry::metric_names(names).map_err(Fail::general)?))),
@@ -869,6 +876,16 @@ mod tests {
         assert_eq!(split_port("10.0.0.2"), ("10.0.0.2".into(), DEFAULT_PORT));
         assert_eq!(split_port("fe80::1"), ("fe80::1".into(), DEFAULT_PORT));
         assert_eq!(short_name("stephania-8f21.local"), "stephania-8f21");
+    }
+
+    #[test]
+    fn a_new_device_is_not_a_metric() {
+        for d in ["10.213.0.1:53245", "192.168.0.229", "stephania-0e5a.local", "stephania-0e5a.local:9443", "fe80::1"] {
+            assert!(device_like(d), "{d}");
+        }
+        for m in ["cpu.percent", "mem.used_percent,cpu.percent", "stephania-0e5a"] {
+            assert!(!device_like(m), "{m}");
+        }
     }
 
     #[test]
