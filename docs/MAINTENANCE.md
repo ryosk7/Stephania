@@ -362,6 +362,10 @@ stephctl window [<device>] [--close | --revoke <serial>]
                                    show or close the current window (with its
                                    certificates), or revoke one certificate
 stephctl forget <device>           remove the device, its pin and session
+stephctl metrics [<device>] [<name>[,<name>…] [--range <r>]] [--watch] [--json]
+                                   current metrics, or a summary of their history
+stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
+                                   the activity log, newest first
 ```
 
 `<device>` is a name from `stephctl devices`, a `<host>.local` name or an
@@ -451,6 +455,34 @@ no secrets), per-OS equivalent on Windows.
 open after exit; by default the CLI closes it when the last session it
 started ends.
 
+### `stephctl metrics` and `stephctl activity`
+
+Read-only views of what the device observes (docs/OBSERVABILITY.md),
+with the same pairing or session as the other commands; no maintenance
+window or code is needed.
+
+- `stephctl metrics` prints the latest 1 s sample (`GET /telemetry`) as a
+  table sorted by name, values in their units (KiB/MiB/GiB, B/s, %, °C,
+  MHz; `cpu.throttled` as words, `none` when clear). `--watch` prints it
+  again every 2 s until Ctrl-C, clearing the screen only on a terminal.
+- `stephctl metrics cpu.percent,mem.used_percent --range 6h` summarises
+  each metric over the range (`GET /telemetry/series`; `15m`, `1h` (the
+  default), `6h`, `24h`, `7d` or `30d`): minimum, average, maximum and
+  last of the averages, the highest maximum, and a sparkline of the
+  averages (at most 60 characters). A name without data is an error that
+  lists the metrics that have some. With one argument, a known device
+  name wins over a metric name.
+- `stephctl activity` prints the activity log (`GET /activity`), newest
+  first: time (UTC), event and its data as `key=value` pairs. `--kind
+  maintenance.` keeps events whose name starts with it; `--limit` takes
+  1 to 1000 (default 100). Admin accounts and paired computers only; an
+  operator account gets exit 5.
+
+`--json` prints the API response as it is. Parameters are checked as the
+device checks them (range names, metric names `^[a-z0-9_.-]{1,64}$`, 1 to
+16 of them, kind `^[a-z_.]{1,64}$`), so a typo fails with exit 1 before
+any request.
+
 ### Errors
 
 | Situation | Message (exit code) |
@@ -458,7 +490,7 @@ started ends.
 | CA does not match the pin | `device certificate changed: refusing (run 'stephctl forget' after a factory reset)` (3) |
 | Wrong code | `code not accepted` (4), up to 3 prompts |
 | Throttled | `too many wrong codes, try again in <n> s` (4) |
-| Not admin | `this account cannot open maintenance` (5) |
+| Not admin | `this account cannot open maintenance` (5); for `activity`, `this account cannot read the activity log (admins only)` (5) |
 | Window closed meanwhile | asks for a new code (4) |
 | `ssh` not found | `OpenSSH client not found in PATH` (6) |
 | Device unreachable | `cannot reach <device> on the LAN` (2) |
