@@ -8,7 +8,7 @@
 import {router} from 'expo-router';
 import {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent} from 'react-native';
-import {Footnote, Notice, PrimaryButton, Sheet, Title, useColor} from '@/shared/ui';
+import {Footnote, Notice, PrimaryButton, Sheet, TextButton, Title, useColor} from '@/shared/ui';
 import {DeviceArt} from './device-art';
 import {describeSetupError} from './errors';
 import {finishSetup, openDevice} from './flow';
@@ -25,8 +25,10 @@ export function duplicateNames(devices: NearbyDevice[]): string[] {
   return [...twice];
 }
 
-export function SetupSheet({visible, devices, autoStart = false, scanError = '', onClose}: {
+export function SetupSheet({visible, devices, autoStart = false, scanError = '', onClose, onOther}: {
   visible: boolean; devices: NearbyDevice[]; autoStart?: boolean; scanError?: string; onClose(): void;
+  /** Look for a device not listed (iOS 18: the system sheet). */
+  onOther?: () => void;
 }) {
   const [index, setIndex] = useState(0);
   const [phase, setPhase] = useState<Phase>({kind: 'idle'});
@@ -115,6 +117,7 @@ export function SetupSheet({visible, devices, autoStart = false, scanError = '',
       {device && (
         <PrimaryButton title="Set up" busy={busy} accessibilityLabel={`Set up ${device.name}`} onPress={() => void setUp(device)} />
       )}
+      {onOther && !busy && <TextButton title="Another device" onPress={onOther} />}
     </Sheet>
   );
 }
