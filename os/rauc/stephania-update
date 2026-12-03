@@ -5,4 +5,5 @@
 set -eu
 [ $# -eq 1 ] || { echo "usage: stephania-update <bundle.raucb>" >&2; exit 2; }
 rauc install "$1"
-exec systemctl reboot '0 tryboot'
+# systemd 257 takes the firmware argument only as --reboot-argument.
+exec systemctl reboot --reboot-argument='0 tryboot'

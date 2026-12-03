@@ -40,7 +40,8 @@ refuses to bundle boot images that do not name their slot, and
    writes the inactive pair, then calls `set-primary B`. The backend does
    **not** switch permanently: it records B as pending and writes
    `[tryboot] boot_partition=3`; `[all]` still names A.
-3. `systemctl reboot '0 tryboot'`: the firmware boots partition 3 once.
+3. `systemctl reboot --reboot-argument='0 tryboot'` (systemd 257 refuses the
+   argument without the option): the firmware boots partition 3 once.
 4. `stephania-update-confirm.service` (`stephania-bootctl confirm`): booted from
    the pending slot via tryboot → local health (engine IPC answers, data
    writable; no network/HDMI dependency) → `rauc status mark-good booted`

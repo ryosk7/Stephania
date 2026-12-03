@@ -97,4 +97,6 @@ if ! out=$(rauc install "$bundle" 2>&1); then
 fi
 rm -f "$bundle"
 state rebooting
-exec systemctl reboot '0 tryboot'
+# systemd 257 takes the firmware argument only as --reboot-argument. If
+# systemd refuses, say so: the new version is written but not started.
+systemctl reboot --reboot-argument='0 tryboot' || fail "the device could not restart into the update; try again"
