@@ -5,8 +5,10 @@
 //! 6-digit code from Stephania Connect, has a fresh Ed25519 key certified
 //! for a few minutes, and runs the system `ssh`/`scp` with it.
 mod api;
+mod device;
 mod discover;
 mod pairing;
+mod release;
 mod route;
 mod sshkey;
 mod store;
@@ -51,6 +53,10 @@ const USAGE: &str = "usage:
   stephctl metrics [<device>] [--watch] [--json]
   stephctl metrics [<device>] <name>[,<name>…] [--range 15m|1h|6h|24h|7d|30d] [--watch] [--json]
   stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
+  stephctl version               this stephctl, each device, and the latest release
+  stephctl update [--check]      stephctl, then every device, to the latest release
+  stephctl update stephctl [--check]
+  stephctl update device [<device>] [--check] [--no-wait]
 
 <device> is a name from 'stephctl devices', a <host>.local name or an address.
 With one known device it can be left out.";
@@ -84,6 +90,8 @@ struct Opts {
     range: Option<telemetry::Range>,
     kind: Option<String>,
     limit: Option<u16>,
+    check: bool,
+    no_wait: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -103,6 +111,8 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--username" => o.username = Some(value("--username")?),
             "--trust" => o.trust = Some(value("--trust")?),
             "--watch" => o.watch = true,
+            "--check" => o.check = true,
+            "--no-wait" => o.no_wait = true,
             "--json" => o.json = true,
             "--range" => o.range = Some(telemetry::Range::parse(&value("--range")?).map_err(Fail::general)?),
             "--kind" => o.kind = Some(telemetry::kind(&value("--kind")?).map_err(Fail::general)?),
@@ -137,11 +147,14 @@ fn run(args: &[String]) -> Result<ExitCode> {
         "window" => window(one(&o)?.as_deref(), o.close, o.revoke).map(|_| ExitCode::SUCCESS),
         "metrics" => metrics(&o).map(|_| ExitCode::SUCCESS),
         "activity" => activity(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
+        "update" => update(&o).map(|_| ExitCode::SUCCESS),
         "forget" => forget(one(&o)?.as_deref().ok_or_else(|| Fail::general("forget needs a device"))?).map(|_| ExitCode::SUCCESS),
-        "-V" | "--version" | "version" => {
-            println!("stephctl {}", env!("CARGO_PKG_VERSION"));
+        // Only the version: scripts and the self-update check read this line.
+        "-V" | "--version" => {
+            println!("stephctl {}", release::VERSION);
             Ok(ExitCode::SUCCESS)
         }
+        "version" => version().map(|_| ExitCode::SUCCESS),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -642,6 +655,140 @@ fn activity(target: Option<&str>, o: &Opts) -> Result<()> {
     };
     print!("{}", if o.json { format!("{body:#}\n") } else { telemetry::activity(&body) });
     Ok(())
+}
+
+/// This stephctl, every known device, and the latest release.
+fn version() -> Result<()> {
+    let latest = release::latest();
+    match &latest {
+        Ok(l) if release::newer(l, release::VERSION) => println!("stephctl {}  (update: {l})", release::VERSION),
+        Ok(_) => println!("stephctl {}  (latest)", release::VERSION),
+        Err(e) => println!("stephctl {}  (latest release unknown: {e})", release::VERSION),
+    }
+    let o = Opts::default();
+    for mut device in store::load_devices().map_err(Fail::general)? {
+        let line = connect(&mut device).and_then(|(client, _)| {
+            let mut s = session(&client, &device, &o)?;
+            read_json(&client, &device, &o, &mut s, "/api/v1/system/update", "reading the update state")
+        });
+        match line {
+            Ok(u) => println!("{}  {}", device.name, device::line(&u)),
+            Err(Fail(_, e)) => println!("{}  ({e})", device.name),
+        }
+    }
+    Ok(())
+}
+
+/// `update [stephctl | device [<device>]]`: stephctl first, so a newer
+/// device is never driven by an older stephctl.
+fn update(o: &Opts) -> Result<()> {
+    let (cli, devices) = match o.positional.as_slice() {
+        [] => (true, None),
+        [t] if t == "stephctl" => (true, Some(vec![])),
+        [t] if t == "device" => (false, None),
+        [t, name] if t == "device" => (false, Some(vec![name.clone()])),
+        _ => return Err(Fail::general(format!("update what? stephctl, or device [<device>]\n{USAGE}"))),
+    };
+    if o.no_wait && devices.as_ref().is_some_and(Vec::is_empty) {
+        return Err(Fail::general("--no-wait belongs to 'stephctl update device'"));
+    }
+    if cli {
+        update_stephctl(o.check)?;
+        if !o.check && devices.is_none() {
+            // Run the device part with the new program, which may know more.
+            let exe = std::env::current_exe().map_err(|e| Fail::general(e.to_string()))?;
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(["update", "device"]);
+            if o.no_wait { cmd.arg("--no-wait"); }
+            let ok = cmd.status().map_err(|e| Fail::general(e.to_string()))?.success();
+            return if ok { Ok(()) } else { Err(Fail::general("updating the device failed")) };
+        }
+    }
+    match devices {
+        Some(names) if names.is_empty() => Ok(()),
+        Some(names) => update_device(Some(names[0].as_str()), o),
+        None => {
+            let all = store::load_devices().map_err(Fail::general)?;
+            if all.is_empty() && !cli {
+                return Err(Fail::general("no device yet: run 'stephctl pair' with the pairing from Stephania Connect"));
+            }
+            for d in all { update_device(Some(d.name.as_str()), o)?; }
+            Ok(())
+        }
+    }
+}
+
+fn update_stephctl(check: bool) -> Result<()> {
+    let latest = release::latest().map_err(|e| Fail::general(format!("cannot look up the latest release: {e}")))?;
+    if !release::newer(&latest, release::VERSION) {
+        println!("stephctl {} is the latest", release::VERSION);
+        return Ok(());
+    }
+    if check {
+        println!("stephctl {} → {latest} available (stephctl update stephctl)", release::VERSION);
+        return Ok(());
+    }
+    println!("Updating stephctl {} → {latest}…", release::VERSION);
+    let path = release::install(&latest).map_err(Fail::general)?;
+    println!("stephctl {latest} installed at {}", path.display());
+    Ok(())
+}
+
+/// The device's software (docs/UPDATE.md "Updating from the network").
+fn update_device(target: Option<&str>, o: &Opts) -> Result<()> {
+    let mut device = known(target)?;
+    let (client, _) = connect(&mut device)?;
+    let mut s = session(&client, &device, o)?;
+    let path = if o.check { "/api/v1/system/update/check" } else { "/api/v1/system/update" };
+    let r = match authed(&client, &device, o, &mut s, "POST", path, None) {
+        Err(Fail(5, _)) => return Err(Fail(5, "this account cannot update the device (admins only)".into())),
+        other => other?,
+    };
+    match r.status {
+        202 => {}
+        409 => eprintln!("An update or check is already running on {}; following it.", device.name),
+        _ => return Err(Fail::general(format!("{} did not start the update ({}: {})", device.name, r.status, r.error_code()))),
+    }
+    if o.no_wait {
+        println!("Started on {}. Follow it with: stephctl version", device.name);
+        return Ok(());
+    }
+    follow(&client, &device, o, &mut s, o.check)
+}
+
+/// Prints each new state until the check ends, the update fails, or the
+/// device is back on the new version (at most 20 minutes in all). The
+/// first answers may still be the previous state: the device starts the
+/// job a moment after accepting it.
+fn follow(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, check: bool) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20 * 60);
+    let (mut last, mut polls, mut started, mut restarting) = (String::new(), 0u32, false, false);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(2));
+        let u = match read_json(client, device, o, s, "/api/v1/system/update", "reading the update state") {
+            Ok(u) => u,
+            // Unreachable while it restarts into the new version.
+            Err(Fail(2, _)) if restarting => continue,
+            Err(e) => return Err(e),
+        };
+        polls += 1;
+        let line = device::line(&u);
+        if line != last {
+            println!("{line}");
+            last = line;
+        }
+        let st = u["state"].as_str().unwrap_or("");
+        started |= device::active(st);
+        restarting |= st == "rebooting";
+        let settled = started || polls >= 3;
+        match st {
+            "failed" if settled => return Err(Fail::general("the update did not finish")),
+            "up_to_date" if restarting || settled => return Ok(()),
+            "available" if check && settled => return Ok(()),
+            _ => {}
+        }
+    }
+    Err(Fail::general(format!("no result after 20 minutes; see 'stephctl version' ({})", device.name)))
 }
 
 /// A window and a certificate for one `ssh`/`scp` run.

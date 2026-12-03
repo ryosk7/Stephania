@@ -478,6 +478,24 @@ window or code is needed.
   1 to 1000 (default 100). Admin accounts and paired computers only; an
   operator account gets exit 5.
 
+### Versions and updates
+stephctl and the device's software come out together, in the same release.
+- `stephctl version`: this stephctl, each known device (installed version
+  and the state of its network update) and the latest release.
+- `stephctl update`: stephctl first, then every known device, to the
+  latest release. `stephctl update stephctl` and
+  `stephctl update device [<device>]` do one of them; `--check` only
+  looks; `--no-wait` returns once the device has started.
+- stephctl replaces itself only with a newer release whose SHA256SUMS is
+  signed by the release key built into it (os/release/keys/), after the
+  archive matched the signed hash and the new program reported that
+  version. On macOS the keychain asks once whether the new program may use
+  the stored pairing.
+- The device downloads and installs its update itself and comes back on
+  the new version, or on the old one if the new one is unhealthy
+  (docs/UPDATE.md "Updating from the network"). Admin accounts and paired
+  computers only (operators: exit 5).
+
 `--json` prints the API response as it is. Parameters are checked as the
 device checks them (range names, metric names `^[a-z0-9_.-]{1,64}$`, 1 to
 16 of them, kind `^[a-z_.]{1,64}$`), so a typo fails with exit 1 before
