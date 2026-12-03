@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {hotp, otpSecretBytes, rootCodeSecret, shortFingerprint, toHex, totpCode, totpSecondsLeft} from './index';
+import {hotp, otpSecretBytes, rootCodeSecret, toHex, totpCode, totpSecondsLeft} from './index';
 
 const RFC_SECRET = new TextEncoder().encode('12345678901234567890');
 
@@ -34,9 +34,5 @@ describe('maintenance codes (RFC 6238 / 4226)', () => {
     const bytes = Uint8Array.from({length: 20}, (_, i) => i * 13);
     expect(otpSecretBytes(Buffer.from(bytes).toString('base64'))).toEqual(bytes);
     expect(() => otpSecretBytes('not*base64')).toThrow();
-  });
-
-  it('shortens the CA fingerprint to 8 groups', () => {
-    expect(shortFingerprint('ab'.repeat(32))).toBe('ABAB ABAB ABAB ABAB ABAB ABAB ABAB ABAB');
   });
 });

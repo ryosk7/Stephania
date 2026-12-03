@@ -58,11 +58,3 @@ export function otpSecretBytes(base64: string): Uint8Array {
   }
   return new Uint8Array(out);
 }
-
-/**
- * Short CA fingerprint, as `stephctl login` prints it: the first 16 bytes of
- * the SHA-256 as 8 groups of 4 upper-case hex digits.
- */
-export function shortFingerprint(caSha256Hex: string): string {
-  return (caSha256Hex.slice(0, 32).toUpperCase().match(/.{4}/g) ?? []).join(' ');
-}
