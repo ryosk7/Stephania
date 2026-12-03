@@ -25,6 +25,8 @@ fail() { echo "FAIL $*"; for f in "$w"/*.log; do echo "--- $f"; tail -40 "$f"; d
 
 echo "using $(command -v rauc): $(rauc --version)"
 mkdir -p "$w/dt" "$w/data" "$w/selector" "$w/mnt" "$w/rauc-data"
+# Where the bundle hook aims the next reboot (the RAUC service inherits it).
+export STEPHANIA_REBOOT_PARAM=$w/reboot-param
 for s in boot-a boot-b rootfs-a rootfs-b; do
   truncate -s 64M "$w/$s.img"
   loops+=("$(losetup --find --show "$w/$s.img")")
@@ -136,7 +138,7 @@ make_bundle() { # $1 out, $2 version, $3 compatible, $4 key, $5 cert
   done
   rm -f "$d/cmdline.txt"
   install -m 0755 "$root/os/rauc/bundle-hook" "$d/hook"
-  printf '[update]\ncompatible=%s\nversion=%s\n[bundle]\nformat=%s\n[hooks]\nfilename=hook\n[image.rootfs]\nfilename=rootfs.img\n[image.boot]\nfilename=boot-a.vfat\nhooks=install\n' "$3" "$2" "$format" >"$d/manifest.raucm"
+  printf '[update]\ncompatible=%s\nversion=%s\n[bundle]\nformat=%s\n[hooks]\nfilename=hook\n[image.rootfs]\nfilename=rootfs.img\n[image.boot]\nfilename=boot-a.vfat\nhooks=install;post-install\n' "$3" "$2" "$format" >"$d/manifest.raucm"
   rm -f "$d/root" -r
   rauc bundle --cert="$5" --key="$4" "$d" "$1" >>"$w/bundle.log" 2>&1
   sha256sum "$d/rootfs.img" | cut -d' ' -f1 >"$1.rootfs.sha256"
@@ -196,11 +198,15 @@ kill -9 "$svc"; svc=""
 firmware_boot normal
 [ "$("$bootctl" get-current)" = A ] || fail "after interruption"
 pass "interrupted install leaves A primary and bootable"
+[ ! -e "$STEPHANIA_REBOOT_PARAM" ] || fail "an unfinished or refused install aimed the next reboot at the trial"
 
 rauc install "$w/v2.raucb" >>"$w/install.log" 2>&1 || fail "install v2"
 [ "$(primary)" = B ] && [ "$(committed)" = 2 ] || fail "after install: primary=$(primary) committed=$(committed)"
 [ "$(slot_sha rootfs-b "$w/v2.raucb")" = "$(cat "$w/v2.raucb.rootfs.sha256")" ] || fail "slot B content"
 boot_cmdline_ok b 2.0.0 || fail "boot-b does not boot rootfs-b as slot B"
+[ "$(cat "$STEPHANIA_REBOOT_PARAM" 2>/dev/null)" = "0 tryboot" ] || fail "the next reboot is not aimed at the trial"
+pass "a finished install aims any next reboot at the trial (reboot-param 0 tryboot)"
+rm -f "$STEPHANIA_REBOOT_PARAM"   # a reboot clears /run
 pass "v2 written to inactive B and staged as a one-time trial (A still committed)"
 pass "boot-b received the B boot image (root=PARTLABEL=rootfs-b rauc.slot=B)"
 

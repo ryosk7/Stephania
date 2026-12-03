@@ -1,6 +1,6 @@
 #!/bin/sh
 # RAUC bundle hook (shipped inside the signed update bundle; manifest
-# [hooks] filename=hook, [image.boot] hooks=install).
+# [hooks] filename=hook, [image.boot] hooks=install;post-install).
 #
 # Each boot slot needs its own boot image: cmdline.txt names the root
 # filesystem and RAUC slot of its pair (boot-a: root=PARTLABEL=rootfs-a
@@ -11,6 +11,15 @@
 set -eu
 case ${1:-} in
   slot-install) ;;
+  slot-post-install)
+    # After the boot slot is written (the manifest lists it after rootfs),
+    # aim the next reboot, whoever starts it, at the trial slot (systemd
+    # hands /run/systemd/reboot-param to the kernel). The install scripts of 0.2.9 and earlier pass this
+    # argument in a form systemd 257 refuses, so on those devices a plain
+    # reboot (steph reboot) must start the trial instead.
+    [ "${RAUC_SLOT_CLASS:-}" = boot ] || exit 0
+    printf '0 tryboot\n' >"${STEPHANIA_REBOOT_PARAM:-/run/systemd/reboot-param}"
+    exit 0 ;;
   *) exit 0 ;;
 esac
 [ "${RAUC_SLOT_CLASS:-}" = boot ] || { echo "bundle hook: unexpected slot class '${RAUC_SLOT_CLASS:-}'" >&2; exit 1; }
