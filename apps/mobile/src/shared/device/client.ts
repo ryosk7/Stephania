@@ -33,6 +33,11 @@ export type SystemUpdate = {
   /** End of the log of a new version that did not start or failed its checks (docs/UPDATE.md "When a trial fails"). */
   log: string[] | null; at: number | null;
 };
+/** A computer's request for one operation (docs/AUTH.md "Approvals"). */
+export type DeviceApproval = {
+  id: string; client: string; client_addr: string; scope: 'status' | 'update' | 'maintenance' | 'maintenance_root';
+  state: 'pending' | 'approved' | 'denied' | 'conflict'; created_at_unix: number; expires_at_unix: number;
+};
 export type AudioInput = {id: 'hdmi' | 'mic'; enabled: boolean; device: string; channels: number; gain_db: number; muted: boolean};
 
 export const TIMEOUT_MS = 8000;
@@ -178,6 +183,9 @@ export class DeviceClient {
   updateStatus = () => this.call<SystemUpdate>('/system/update');
   checkForUpdate = () => this.call<SystemUpdate>('/system/update/check', 'POST');
   installUpdate = () => this.call<SystemUpdate>('/system/update', 'POST');
+  approvals = () => this.call<DeviceApproval[]>('/approvals');
+  approve = (id: string, code?: string) => this.call<DeviceApproval>(`/approvals/${id}/approve`, 'POST', code ? {code} : {});
+  deny = (id: string) => this.call<DeviceApproval>(`/approvals/${id}/deny`, 'POST', {});
   /** Any cheap authenticated call, to measure the device clock. */
   syncClock = async () => { await this.call<unknown>('/capabilities'); return this.clock; };
 }

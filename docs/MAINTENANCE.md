@@ -251,11 +251,11 @@ other; switching means closing it and opening a new one with a new code.
 principal `maint-root`; `/etc/stephania/ssh_principals/root` lists only
 that principal, so a `maint` certificate can never log in as root.
 
-- Requested with `stephctl ssh --root`; the window request carries
-  `root: true` and the **root code**, which Connect shows on the
-  Maintenance screen as "Root code", behind the same Face ID / passcode
-  unlock as the normal code and one more tap ("Show root code"). The
-  normal code does not open a root window (see Root code above).
+- Requested with `stephctl ssh --root`, which asks for the
+  `maintenance_root` approval; Connect names it "a root session (full
+  control of the device)" and sends the **root code** with it, after the
+  same Face ID / passcode. The normal code does not open a root window
+  (see Root code above).
 - Admin role required, as for `maint`. The window lasts 5 minutes to start
   sessions instead of 10, and sessions end after 30 minutes instead of 60.
 - Audited as its own event type (`maintenance.root_window_opened`,
@@ -319,27 +319,22 @@ with the device CA chain (docs/AUTH.md).
   the enrolled faces or fingerprints invalidates the protected item; the
   app then asks to set the device up again. No QR code, no key shown to
   the user. A re-enroll rotates it.
-- **Codes.** The device screen links to a "Maintenance" screen: the current
-  6 digits, a countdown ring, tap to copy. "Show root code" adds the root
-  code (derived from the same secret, see Root code) in a separate,
-  warning-outlined card; phones enrolled before root codes existed show it
-  without a new enrollment. Showing it requires Face ID or
-  Touch ID (the passcode on phones without biometrics), the secret is read
-  only then, and leaving the app hides it and drops it from memory again. Phones set up before
-  this get a prompt to set the device up again.
+- **Codes.** Nobody reads or types a code. When the owner allows a
+  maintenance request from stephctl (docs/AUTH.md "Approvals"), Connect
+  reads the secret after Face ID or Touch ID (the passcode on phones
+  without biometrics), computes the code, or the root code for a root
+  request, and sends it with the approval; the approval opens one window
+  with it and stephania-maint checks it as before. The secret is dropped
+  from memory right after.
 - **Clock.** The device may have no RTC battery and no internet, so its
-  clock can be off. When Connect reaches the device over the LAN it
-  records the offset from the HTTPS `Date` header (control sends it on
-  every response) and computes codes on the device's time, measuring again
-  every few minutes. Without an offset from the last 5 minutes it uses the
-  phone's time and says so.
-- **Use from a Mac.** One button on the Maintenance screen: after Face ID
-  (or the passcode), Connect asks the device over Bluetooth for a token of
-  the computer's own (`management.enroll`, sealed to the owner key), keeps
-  the rotated code secret it carries, and copies a pairing string for
-  `stephctl pair` (below). Nobody compares a fingerprint: the string
-  carries the CA pin Connect got from the device. On a Mac with the same
-  Apple account the clipboard is shared (Universal Clipboard).
+  clock can be off. Before computing a code Connect measures the offset
+  from the HTTPS `Date` header (control sends it on every response) and
+  uses the device's time; without a fresh offset it uses the phone's.
+- **Approvals.** While Connect is in the foreground it asks every enrolled
+  device for waiting requests (at once when it opens, then every 3 s) and
+  shows "*computer* wants to *operation*" over any screen. There are no
+  push notifications: the owner opens Connect after running stephctl.
+  Computers get no token of their own; there is no pairing.
 
 ## stephctl (CLI)
 
