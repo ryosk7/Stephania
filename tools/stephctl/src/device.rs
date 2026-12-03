@@ -1,4 +1,4 @@
-//! `stephctl device status|update`: the device's own software (the OS image
+//! `stephctl update device` and the device lines of `stephctl version`: the device's own software (the OS image
 //! with every Stephania service), updated from the network by the device
 //! itself (docs/UPDATE.md "Updating from the network"). Not stephctl
 //! itself, which is installed from the release archives.
@@ -19,10 +19,10 @@ pub fn line(u: &Value) -> String {
     let latest = s("latest");
     let to = if latest.is_empty() { "the new version".to_string() } else { latest.clone() };
     let tail = match s("state").as_str() {
-        "idle" => "no check yet (stephctl device update --check)".to_string(),
+        "idle" => "no check yet (stephctl update device --check)".to_string(),
         "checking" => "looking for a newer release".into(),
         "up_to_date" => "up to date".into(),
-        "available" => format!("{to} is available (stephctl device update)"),
+        "available" => format!("{to} is available (stephctl update device)"),
         "downloading" => match (u["downloaded"].as_u64(), u["size"].as_u64()) {
             (Some(d), Some(t)) if t > 0 => format!("downloading {to}: {} of {} ({}%)", mb(d), mb(t), d * 100 / t),
             _ => format!("downloading {to}"),
@@ -49,13 +49,13 @@ mod tests {
     #[test]
     fn describes_every_state() {
         assert_eq!(line(&st("up_to_date", json!({"latest": "0.2.8"}))), "0.2.8 installed; up to date");
-        assert_eq!(line(&st("available", json!({}))), "0.2.8 installed; 0.2.9 is available (stephctl device update)");
+        assert_eq!(line(&st("available", json!({}))), "0.2.8 installed; 0.2.9 is available (stephctl update device)");
         assert_eq!(line(&st("downloading", json!({"size": 273_000_000u64, "downloaded": 91_000_000u64}))),
             "0.2.8 installed; downloading 0.2.9: 91 MB of 273 MB (33%)");
         assert_eq!(line(&st("downloading", json!({}))), "0.2.8 installed; downloading 0.2.9");
         assert_eq!(line(&st("rebooting", json!({}))), "0.2.8 installed; restarting with 0.2.9");
         assert_eq!(line(&st("failed", json!({"message": "streaming is active"}))), "0.2.8 installed; update failed: streaming is active");
-        assert_eq!(line(&json!({"state": "idle", "current": null, "latest": null})), "unknown version installed; no check yet (stephctl device update --check)");
+        assert_eq!(line(&json!({"state": "idle", "current": null, "latest": null})), "unknown version installed; no check yet (stephctl update device --check)");
     }
 
     #[test]

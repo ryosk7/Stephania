@@ -8,6 +8,7 @@ mod api;
 mod device;
 mod discover;
 mod pairing;
+mod release;
 mod route;
 mod sshkey;
 mod store;
@@ -52,8 +53,10 @@ const USAGE: &str = "usage:
   stephctl metrics [<device>] [--watch] [--json]
   stephctl metrics [<device>] <name>[,<name>…] [--range 15m|1h|6h|24h|7d|30d] [--watch] [--json]
   stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
-  stephctl device status [<device>]
-  stephctl device update [<device>] [--check] [--no-wait]   (the device's software, not stephctl)
+  stephctl version               this stephctl, each device, and the latest release
+  stephctl update [--check]      stephctl, then every device, to the latest release
+  stephctl update stephctl [--check]
+  stephctl update device [<device>] [--check] [--no-wait]
 
 <device> is a name from 'stephctl devices', a <host>.local name or an address.
 With one known device it can be left out.";
@@ -144,12 +147,14 @@ fn run(args: &[String]) -> Result<ExitCode> {
         "window" => window(one(&o)?.as_deref(), o.close, o.revoke).map(|_| ExitCode::SUCCESS),
         "metrics" => metrics(&o).map(|_| ExitCode::SUCCESS),
         "activity" => activity(one(&o)?.as_deref(), &o).map(|_| ExitCode::SUCCESS),
-        "device" => device_cmd(&o).map(|_| ExitCode::SUCCESS),
+        "update" => update(&o).map(|_| ExitCode::SUCCESS),
         "forget" => forget(one(&o)?.as_deref().ok_or_else(|| Fail::general("forget needs a device"))?).map(|_| ExitCode::SUCCESS),
-        "-V" | "--version" | "version" => {
-            println!("stephctl {}", env!("CARGO_PKG_VERSION"));
+        // Only the version: scripts and the self-update check read this line.
+        "-V" | "--version" => {
+            println!("stephctl {}", release::VERSION);
             Ok(ExitCode::SUCCESS)
         }
+        "version" => version().map(|_| ExitCode::SUCCESS),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -652,27 +657,88 @@ fn activity(target: Option<&str>, o: &Opts) -> Result<()> {
     Ok(())
 }
 
-/// `device status|update`: the device's software (docs/UPDATE.md).
-fn device_cmd(o: &Opts) -> Result<()> {
-    let (sub, target) = match o.positional.as_slice() {
-        [sub] => (sub.as_str(), None),
-        [sub, target] => (sub.as_str(), Some(target.as_str())),
-        _ => return Err(Fail::general(format!("device needs status or update\n{USAGE}"))),
+/// This stephctl, every known device, and the latest release.
+fn version() -> Result<()> {
+    let latest = release::latest();
+    match &latest {
+        Ok(l) if release::newer(l, release::VERSION) => println!("stephctl {}  (update: {l})", release::VERSION),
+        Ok(_) => println!("stephctl {}  (latest)", release::VERSION),
+        Err(e) => println!("stephctl {}  (latest release unknown: {e})", release::VERSION),
+    }
+    let o = Opts::default();
+    for mut device in store::load_devices().map_err(Fail::general)? {
+        let line = connect(&mut device).and_then(|(client, _)| {
+            let mut s = session(&client, &device, &o)?;
+            read_json(&client, &device, &o, &mut s, "/api/v1/system/update", "reading the update state")
+        });
+        match line {
+            Ok(u) => println!("{}  {}", device.name, device::line(&u)),
+            Err(Fail(_, e)) => println!("{}  ({e})", device.name),
+        }
+    }
+    Ok(())
+}
+
+/// `update [stephctl | device [<device>]]`: stephctl first, so a newer
+/// device is never driven by an older stephctl.
+fn update(o: &Opts) -> Result<()> {
+    let (cli, devices) = match o.positional.as_slice() {
+        [] => (true, None),
+        [t] if t == "stephctl" => (true, Some(vec![])),
+        [t] if t == "device" => (false, None),
+        [t, name] if t == "device" => (false, Some(vec![name.clone()])),
+        _ => return Err(Fail::general(format!("update what? stephctl, or device [<device>]\n{USAGE}"))),
     };
-    if !matches!(sub, "status" | "update") {
-        return Err(Fail::general(format!("unknown device command {sub}\n{USAGE}")));
+    if o.no_wait && devices.as_ref().is_some_and(Vec::is_empty) {
+        return Err(Fail::general("--no-wait belongs to 'stephctl update device'"));
     }
-    if sub == "status" && (o.check || o.no_wait) {
-        return Err(Fail::general("--check and --no-wait belong to 'stephctl device update'"));
+    if cli {
+        update_stephctl(o.check)?;
+        if !o.check && devices.is_none() {
+            // Run the device part with the new program, which may know more.
+            let exe = std::env::current_exe().map_err(|e| Fail::general(e.to_string()))?;
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(["update", "device"]);
+            if o.no_wait { cmd.arg("--no-wait"); }
+            let ok = cmd.status().map_err(|e| Fail::general(e.to_string()))?.success();
+            return if ok { Ok(()) } else { Err(Fail::general("updating the device failed")) };
+        }
     }
+    match devices {
+        Some(names) if names.is_empty() => Ok(()),
+        Some(names) => update_device(Some(names[0].as_str()), o),
+        None => {
+            let all = store::load_devices().map_err(Fail::general)?;
+            if all.is_empty() && !cli {
+                return Err(Fail::general("no device yet: run 'stephctl pair' with the pairing from Stephania Connect"));
+            }
+            for d in all { update_device(Some(d.name.as_str()), o)?; }
+            Ok(())
+        }
+    }
+}
+
+fn update_stephctl(check: bool) -> Result<()> {
+    let latest = release::latest().map_err(|e| Fail::general(format!("cannot look up the latest release: {e}")))?;
+    if !release::newer(&latest, release::VERSION) {
+        println!("stephctl {} is the latest", release::VERSION);
+        return Ok(());
+    }
+    if check {
+        println!("stephctl {} → {latest} available (stephctl update stephctl)", release::VERSION);
+        return Ok(());
+    }
+    println!("Updating stephctl {} → {latest}…", release::VERSION);
+    let path = release::install(&latest).map_err(Fail::general)?;
+    println!("stephctl {latest} installed at {}", path.display());
+    Ok(())
+}
+
+/// The device's software (docs/UPDATE.md "Updating from the network").
+fn update_device(target: Option<&str>, o: &Opts) -> Result<()> {
     let mut device = known(target)?;
     let (client, _) = connect(&mut device)?;
     let mut s = session(&client, &device, o)?;
-    let state = |client: &api::Client, s: &mut Session| read_json(client, &device, o, s, "/api/v1/system/update", "reading the update state");
-    if sub == "status" {
-        println!("{}", device::line(&state(&client, &mut s)?));
-        return Ok(());
-    }
     let path = if o.check { "/api/v1/system/update/check" } else { "/api/v1/system/update" };
     let r = match authed(&client, &device, o, &mut s, "POST", path, None) {
         Err(Fail(5, _)) => return Err(Fail(5, "this account cannot update the device (admins only)".into())),
@@ -680,11 +746,11 @@ fn device_cmd(o: &Opts) -> Result<()> {
     };
     match r.status {
         202 => {}
-        409 => eprintln!("An update or check is already running; following it."),
-        _ => return Err(Fail::general(format!("the device did not start the update ({}: {})", r.status, r.error_code()))),
+        409 => eprintln!("An update or check is already running on {}; following it.", device.name),
+        _ => return Err(Fail::general(format!("{} did not start the update ({}: {})", device.name, r.status, r.error_code()))),
     }
     if o.no_wait {
-        println!("Started. Follow it with: stephctl device status {}", device.name);
+        println!("Started on {}. Follow it with: stephctl version", device.name);
         return Ok(());
     }
     follow(&client, &device, o, &mut s, o.check)
@@ -722,7 +788,7 @@ fn follow(client: &api::Client, device: &Device, o: &Opts, s: &mut Session, chec
             _ => {}
         }
     }
-    Err(Fail::general(format!("no result after 20 minutes; see 'stephctl device status {}'", device.name)))
+    Err(Fail::general(format!("no result after 20 minutes; see 'stephctl version' ({})", device.name)))
 }
 
 /// A window and a certificate for one `ssh`/`scp` run.

@@ -226,7 +226,11 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
       - run: rustup target add "$TARGET"
+      # The release version, so `stephctl --version` and its self-update
+      # compare release numbers (tools/stephctl/src/release.rs).
       - run: cargo build --release --locked -p stephctl --target "$TARGET"
+        env:
+          STEPHANIA_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       - name: Package
         id: pkg
         run: |

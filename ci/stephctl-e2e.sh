@@ -238,13 +238,14 @@ pc activity --kind maintenance. --limit 50 >"$w/activity.out" 2>"$w/ctl.err" \
 STEPHCTL_CONFIG_DIR=$w/op ctl metrics >/dev/null 2>"$w/ctl.err" && ok "an operator account reads metrics" || fail "operator metrics: $(cat "$w/ctl.err")"
 rc=0; STEPHCTL_CONFIG_DIR=$w/op ctl activity >/dev/null 2>"$w/ctl.err" || rc=$?
 [ "$rc" = 5 ] && grep -q "activity log" "$w/ctl.err" && ok "an operator account cannot read the activity log (exit 5)" || fail "operator activity: exit $rc $(cat "$w/ctl.err")"
-# The device's own software (not stephctl): status for the paired computer,
-# no update for an operator.
-pc device status 2>"$w/ctl.err" | grep -q ' installed; ' && ok "device status reports the installed version and update state" || fail "device status: $(cat "$w/ctl.err")"
-rc=0; STEPHCTL_CONFIG_DIR=$w/op ctl device update --no-wait >/dev/null 2>"$w/ctl.err" || rc=$?
+# Versions and updates: the device line of `version` for the paired
+# computer; no device update for an operator; unknown targets refused.
+pc version 2>"$w/ctl.err" | grep -q '^stephania-ci  .* installed; ' && ok "version shows the device's installed version and update state" || fail "version: $(pc version 2>&1)"
+pc --version | grep -qx 'stephctl [0-9][0-9.]*\(-dev\)\{0,1\}' && ok "--version prints only the version" || fail "--version: $(pc --version)"
+rc=0; STEPHCTL_CONFIG_DIR=$w/op ctl update device --no-wait >/dev/null 2>"$w/ctl.err" || rc=$?
 [ "$rc" = 5 ] && grep -q "cannot update the device" "$w/ctl.err" && ok "an operator account cannot update the device (exit 5)" || fail "operator device update: exit $rc $(cat "$w/ctl.err")"
-rc=0; pc device reboot 2>/dev/null || rc=$?
-[ "$rc" = 1 ] && ok "an unknown device command is refused" || fail "device reboot: exit $rc"
+rc=0; pc update everything 2>/dev/null || rc=$?
+[ "$rc" = 1 ] && ok "an unknown update target is refused" || fail "update everything: exit $rc"
 
 pc logout >/dev/null 2>&1 || fail "paired logout"
 rc=0; pc pair "$pairing" 2>"$w/ctl.err" || rc=$?
