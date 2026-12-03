@@ -26,6 +26,17 @@ public class StephaniaAccessorySetupModule: Module {
       promise.resolve(nil)
     }
     .runOnQueue(.main)
+
+    AsyncFunction("authorized") { (promise: Promise) in
+      #if canImport(AccessorySetupKit)
+      if #available(iOS 18.0, *) {
+        AccessoryPicker.shared.authorized(promise: promise)
+        return
+      }
+      #endif
+      promise.resolve([])
+    }
+    .runOnQueue(.main)
   }
 }
 
@@ -43,6 +54,29 @@ final class AccessoryPicker {
   private var pending: Promise?
   private var added: ASAccessory?
 
+  /// Accessories this app was already given. The picker never offers them
+  /// again (also when the device was written anew and is unclaimed), so the
+  /// app offers them itself.
+  func authorized(promise: Promise) {
+    whenActivated { [weak self] in
+      guard let self else { return }
+      promise.resolve(self.session.accessories.compactMap { a -> [String: String]? in
+        guard let id = a.bluetoothIdentifier else { return nil }
+        return ["id": id.uuidString, "name": a.displayName]
+      })
+    }
+  }
+
+  private func whenActivated(_ run: @escaping () -> Void) {
+    if activated { run(); return }
+    let previous = waiting
+    waiting = { previous?(); run() }
+    if !activating {
+      activating = true
+      session.activate(on: .main) { [weak self] event in self?.handle(event) }
+    }
+  }
+
   func pick(serviceUuid: String, name: String, promise: Promise) {
     if pending != nil {
       promise.reject("busy", "The setup sheet is already open.")
@@ -59,15 +93,7 @@ final class AccessoryPicker {
         if let error { self.finish(error: error) }
       }
     }
-    if activated {
-      show()
-    } else {
-      waiting = show
-      if !activating {
-        activating = true
-        session.activate(on: .main) { [weak self] event in self?.handle(event) }
-      }
-    }
+    whenActivated(show)
   }
 
   private func handle(_ event: ASAccessoryEvent) {

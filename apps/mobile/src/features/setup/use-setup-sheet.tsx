@@ -8,6 +8,10 @@ import {useNearbyDevices, type NearbyDevice} from './use-nearby';
 /**
  * When the setup sheet shows. iOS 18: Apple's AccessorySetupKit sheet
  * finds the device (no Bluetooth prompt), then ours runs setup at once.
+ * That sheet never offers an accessory this app already has, including a
+ * device whose card was written anew (same Bluetooth identity, unclaimed),
+ * so the plus button first lists those in our sheet ("Set up" claims it
+ * again or opens it), with "Another device" for the system sheet.
  * Elsewhere ours scans itself: on first run (`firstRun`) it opens as soon
  * as a device answers; the plus button opens it any time.
  */
@@ -15,6 +19,7 @@ export function useSetupSheet(firstRun: boolean): {open(): void; sheet: ReactNod
   const [asked, setAsked] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [picked, setPicked] = useState<NearbyDevice | null>(null);
+  const [known, setKnown] = useState<NearbyDevice[]>([]);
   const system = accessorySetup.supported;
   const scanning = !system && (asked || (firstRun && !dismissed));
   const nearby = useNearbyDevices(scanning);
@@ -30,10 +35,19 @@ export function useSetupSheet(firstRun: boolean): {open(): void; sheet: ReactNod
     if (system && firstRun && !offered.current) { offered.current = true; void pick(); }
   }, [system, firstRun, pick]);
 
-  const visible = system ? picked !== null : asked || (firstRun && !dismissed && nearby.devices.length > 0);
+  const openSystem = useCallback(async () => {
+    const mine = await accessorySetup.authorized().catch(() => []);
+    if (mine.length) setKnown(mine); else void pick();
+  }, [pick]);
+
+  const close = () => { setPicked(null); setKnown([]); setAsked(false); setDismissed(true); };
+  const listingKnown = system && picked === null && known.length > 0;
+  const visible = system ? picked !== null || listingKnown : asked || (firstRun && !dismissed && nearby.devices.length > 0);
+  const devices = system ? (picked ? [picked] : known) : nearby.devices;
   return {
-    open: () => (system ? void pick() : setAsked(true)),
-    sheet: <SetupSheet visible={visible} devices={system ? (picked ? [picked] : []) : nearby.devices} autoStart={system}
-      scanError={system ? '' : nearby.error} onClose={() => { setPicked(null); setAsked(false); setDismissed(true); }} />,
+    open: () => (system ? void openSystem() : setAsked(true)),
+    sheet: <SetupSheet visible={visible} devices={devices} autoStart={system && picked !== null}
+      scanError={system ? '' : nearby.error} onClose={close}
+      onOther={listingKnown ? () => { setKnown([]); void pick(); } : undefined} />,
   };
 }

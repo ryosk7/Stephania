@@ -13,6 +13,7 @@ export type PickedAccessory = {
 type Native = {
   isSupported(): boolean;
   pick(serviceUuid: string, name: string): Promise<PickedAccessory | null>;
+  authorized(): Promise<PickedAccessory[]>;
 };
 
 const native = requireOptionalNativeModule<Native>('StephaniaAccessorySetup');
@@ -22,4 +23,10 @@ export const accessorySetup = {
   /** Shows the system sheet; resolves null when the person dismisses it. */
   pick: (serviceUuid: string, name: string): Promise<PickedAccessory | null> =>
     native ? native.pick(serviceUuid, name) : Promise.resolve(null),
+  /**
+   * Accessories already given to this app. The system sheet never offers
+   * them again, also after the device's card was written anew, so the app
+   * lists them itself.
+   */
+  authorized: (): Promise<PickedAccessory[]> => (native ? native.authorized() : Promise.resolve([])),
 };
