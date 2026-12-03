@@ -35,6 +35,9 @@ const ACTIVE_STATE_ACTIVATED: u32 = 2;
 const ACTIVE_STATE_DEACTIVATED: u32 = 4;
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(35);
 const SCAN_WAIT: Duration = Duration::from_secs(10);
+/// A scan `warm_up` started is used by the next `scan` (instead of a new
+/// one) when that comes within this time; later lists are scanned anew.
+const WARM_SCAN_USE: Duration = Duration::from_secs(20);
 // NMDeviceState: below DISCONNECTED the device cannot scan (UNMANAGED, or
 // UNAVAILABLE: no wpa_supplicant, radio off or rfkill, firmware missing).
 const DEVICE_STATE_DISCONNECTED: u32 = 30;
@@ -163,6 +166,8 @@ struct AccessPoint {
 pub struct NetworkManagerDbus {
     conn: Connection,
     pub interface: String,
+    /// `LastScan` before the scan `warm_up` requested, and when.
+    warm: Option<(i64, Instant)>,
 }
 
 fn proxy<'a>(conn: &Connection, path: &'a str, iface: &'a str) -> Result<Proxy<'a>, String> {
@@ -178,7 +183,7 @@ fn proxy<'a>(conn: &Connection, path: &'a str, iface: &'a str) -> Result<Proxy<'
 impl NetworkManagerDbus {
     pub fn new(interface: &str) -> Result<Self, String> {
         let conn = Connection::system().map_err(|_| "system bus unavailable")?;
-        Ok(Self { conn, interface: interface.to_owned() })
+        Ok(Self { conn, interface: interface.to_owned(), warm: None })
     }
 
     fn device(&self) -> Result<OwnedObjectPath, String> {
@@ -257,12 +262,20 @@ impl NetworkBackend for NetworkManagerDbus {
             return Err("wifi device unavailable".into());
         }
         let wifi = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device.Wireless")?;
-        let before: i64 = wifi.get_property("LastScan").unwrap_or(-1);
-        // May fail with "scan already in progress"/rate limiting: then just
-        // use the most recent results.
-        let requested = wifi.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),)).is_ok();
+        let now = Instant::now();
+        let (before, requested) = match self.warm.take() {
+            // The scan warm_up started a moment ago: wait for it (it is
+            // probably almost done) rather than starting over.
+            Some((before, at)) if now.duration_since(at) < WARM_SCAN_USE => (before, true),
+            _ => {
+                let before: i64 = wifi.get_property("LastScan").unwrap_or(-1);
+                // May fail with "scan already in progress"/rate limiting:
+                // then just use the most recent results.
+                (before, wifi.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),)).is_ok())
+            }
+        };
         if requested {
-            let deadline = Instant::now() + SCAN_WAIT;
+            let deadline = now + SCAN_WAIT;
             while Instant::now() < deadline && wifi.get_property::<i64>("LastScan").unwrap_or(before) == before {
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -274,6 +287,20 @@ impl NetworkBackend for NetworkManagerDbus {
             out.push(ScanResult { ssid, rssi: strength_to_rssi(ap.strength), security: security_name(ap.flags, ap.wpa, ap.rsn).into() });
         }
         Ok(out)
+    }
+
+    fn warm_up(&mut self) {
+        let Ok(device) = self.device() else { return };
+        let usable = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device")
+            .and_then(|d| d.get_property::<u32>("State").map_err(|_| "device state unavailable".to_string()))
+            .is_ok_and(wifi_can_scan);
+        if !usable { return }
+        let Ok(wifi) = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device.Wireless") else { return };
+        let before: i64 = wifi.get_property("LastScan").unwrap_or(-1);
+        // Returns as soon as NetworkManager accepted it; the scan runs on.
+        if wifi.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),)).is_ok() {
+            self.warm = Some((before, Instant::now()));
+        }
     }
 
     fn connect(&mut self, config: &WifiConfiguration) -> Result<(), String> {
