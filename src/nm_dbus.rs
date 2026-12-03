@@ -35,6 +35,31 @@ const ACTIVE_STATE_ACTIVATED: u32 = 2;
 const ACTIVE_STATE_DEACTIVATED: u32 = 4;
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(35);
 const SCAN_WAIT: Duration = Duration::from_secs(10);
+/// Results of a scan this recent are returned at once instead of scanning
+/// again (and waiting up to SCAN_WAIT): the list a phone gets right after
+/// `warm_up`, or when it asks again, is the one just made.
+const SCAN_FRESH_MS: i64 = 30_000;
+
+/// Whether NetworkManager's `LastScan` (ms of CLOCK_BOOTTIME, -1 or 0 when
+/// it never scanned) is at most SCAN_FRESH_MS old at `now_ms`.
+pub fn scan_is_fresh(last_scan_ms: i64, now_ms: i64) -> bool {
+    last_scan_ms > 0 && now_ms >= last_scan_ms && now_ms - last_scan_ms <= SCAN_FRESH_MS
+}
+
+/// CLOCK_BOOTTIME in ms, the clock of NetworkManager's `LastScan`.
+fn boottime_ms() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: clock_gettime writes one timespec through a valid pointer.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) } == 0 {
+            // 64-bit Linux (every target of this crate): both fields are i64.
+            let (secs, nanos): (i64, i64) = (ts.tv_sec, ts.tv_nsec);
+            return Some(secs * 1000 + nanos / 1_000_000);
+        }
+    }
+    None
+}
 // NMDeviceState: below DISCONNECTED the device cannot scan (UNMANAGED, or
 // UNAVAILABLE: no wpa_supplicant, radio off or rfkill, firmware missing).
 const DEVICE_STATE_DISCONNECTED: u32 = 30;
@@ -258,9 +283,10 @@ impl NetworkBackend for NetworkManagerDbus {
         }
         let wifi = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device.Wireless")?;
         let before: i64 = wifi.get_property("LastScan").unwrap_or(-1);
+        let fresh = boottime_ms().is_some_and(|now| scan_is_fresh(before, now));
         // May fail with "scan already in progress"/rate limiting: then just
         // use the most recent results.
-        let requested = wifi.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),)).is_ok();
+        let requested = !fresh && wifi.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),)).is_ok();
         if requested {
             let deadline = Instant::now() + SCAN_WAIT;
             while Instant::now() < deadline && wifi.get_property::<i64>("LastScan").unwrap_or(before) == before {
@@ -274,6 +300,19 @@ impl NetworkBackend for NetworkManagerDbus {
             out.push(ScanResult { ssid, rssi: strength_to_rssi(ap.strength), security: security_name(ap.flags, ap.wpa, ap.rsn).into() });
         }
         Ok(out)
+    }
+
+    fn warm_up(&mut self) {
+        let Ok(device) = self.device() else { return };
+        let usable = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device")
+            .and_then(|d| d.get_property::<u32>("State").map_err(|_| "device state unavailable".to_string()))
+            .is_ok_and(wifi_can_scan);
+        let Ok(wifi) = proxy(&self.conn, device.as_str(), "org.freedesktop.NetworkManager.Device.Wireless") else { return };
+        let last: i64 = wifi.get_property("LastScan").unwrap_or(-1);
+        if usable && !boottime_ms().is_some_and(|now| scan_is_fresh(last, now)) {
+            // Returns as soon as NetworkManager accepted it; the scan runs on.
+            let _ = wifi.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),));
+        }
     }
 
     fn connect(&mut self, config: &WifiConfiguration) -> Result<(), String> {
@@ -339,6 +378,17 @@ mod tests {
         // Right after boot, before NetworkManager tried the saved profile.
         assert_eq!(wifi_link(30, true), WifiLink::Connecting);
         assert_eq!(wifi_link(100, true), WifiLink::Up);
+    }
+
+    #[test]
+    fn recent_scan_results_are_reused() {
+        assert!(scan_is_fresh(100_000, 100_000));
+        assert!(scan_is_fresh(100_000, 130_000));
+        assert!(!scan_is_fresh(100_000, 130_001));
+        // Never scanned, or a LastScan from the future (clock confusion).
+        assert!(!scan_is_fresh(-1, 5_000));
+        assert!(!scan_is_fresh(0, 5_000));
+        assert!(!scan_is_fresh(9_000, 5_000));
     }
 
     #[test]

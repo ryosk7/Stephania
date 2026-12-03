@@ -83,6 +83,9 @@ pub trait NetworkBackend {
     fn wifi(&mut self) -> WifiLink { WifiLink::Down }
     /// Whether a wired (Ethernet) connection is up, so setup can skip Wi-Fi.
     fn wired(&mut self) -> bool { false }
+    /// A phone is starting setup: begin a Wi-Fi scan in the background,
+    /// so the list is ready when it asks (`scan`). Must not block.
+    fn warm_up(&mut self) {}
 }
 
 pub trait OwnershipStore {
@@ -424,6 +427,9 @@ impl<N: NetworkBackend, S: OwnershipStore> RpcService<N, S> {
         match op.as_str() {
             "device.info" => {
                 exact(&req, &["op"])?;
+                // The first request of every setup: start scanning now, the
+                // Wi-Fi step comes a few seconds later.
+                self.network.warm_up();
                 Ok((json!({
                     "model": self.model, "firmware": self.firmware, "protocol": PROTOCOL_VERSION,
                     "ownership": self.ownership.reported_state(), "network": network_name(self.network_state()),
