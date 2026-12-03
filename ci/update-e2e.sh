@@ -138,9 +138,9 @@ make_bundle() { # $1 out, $2 version, $3 compatible, $4 key, $5 cert
   done
   rm -f "$d/cmdline.txt"
   install -m 0755 "$root/os/rauc/bundle-hook" "$d/hook"
-  printf '[update]\ncompatible=%s\nversion=%s\n[bundle]\nformat=%s\n[hooks]\nfilename=hook\n[image.rootfs]\nfilename=rootfs.img\n[image.boot]\nfilename=boot-a.vfat\nhooks=install;post-install\n' "$3" "$2" "$format" >"$d/manifest.raucm"
+  printf '[update]\ncompatible=%s\nversion=%s\n[bundle]\nformat=%s\n[hooks]\nfilename=hook\n[image.rootfs]\nfilename=rootfs.img\n[image.boot]\nfilename=boot-a.vfat\nhooks=install\n' "$3" "$2" "$format" >"$d/manifest.raucm"
   rm -f "$d/root" -r
-  rauc bundle --cert="$5" --key="$4" "$d" "$1" >>"$w/bundle.log" 2>&1
+  rauc bundle --cert="$5" --key="$4" "$d" "$1" >>"$w/bundle.log" 2>&1 || fail "rauc bundle $2: $(tail -2 "$w/bundle.log")"
   sha256sum "$d/rootfs.img" | cut -d' ' -f1 >"$1.rootfs.sha256"
   stat -c %s "$d/rootfs.img" >"$1.rootfs.size"
 }

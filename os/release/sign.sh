@@ -75,7 +75,7 @@ cp "$card/stephania-install/rootfs.squashfs" "$b/rootfs.img"
 cp "$card/stephania-install/boot.vfat" "$b/boot-a.vfat"
 cp "$stage/bundle/boot-b.vfat" "$b/boot-b.vfat"
 install -m 0755 "$repo/os/rauc/bundle-hook" "$b/hook"
-printf '[update]\ncompatible=stephania-pi5\nversion=%s\n[bundle]\nformat=verity\n[hooks]\nfilename=hook\n[image.rootfs]\nfilename=rootfs.img\n[image.boot]\nfilename=boot-a.vfat\nhooks=install;post-install\n' "$version" >"$b/manifest.raucm"
+printf '[update]\ncompatible=stephania-pi5\nversion=%s\n[bundle]\nformat=verity\n[hooks]\nfilename=hook\n[image.rootfs]\nfilename=rootfs.img\n[image.boot]\nfilename=boot-a.vfat\nhooks=install\n' "$version" >"$b/manifest.raucm"
 rauc bundle --cert="$rauc_cert" --key="$rauc_key" "$b" "$dist/$name.raucb" >/dev/null
 
 cp "$stage/$name.img.xz" "$stage/sbom.spdx.json" "$stage/THIRD_PARTY.md" "$stage/LICENSES.tar.gz" "$dist/"

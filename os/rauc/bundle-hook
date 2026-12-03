@@ -1,6 +1,6 @@
 #!/bin/sh
 # RAUC bundle hook (shipped inside the signed update bundle; manifest
-# [hooks] filename=hook, [image.boot] hooks=install;post-install).
+# [hooks] filename=hook, [image.boot] hooks=install).
 #
 # Each boot slot needs its own boot image: cmdline.txt names the root
 # filesystem and RAUC slot of its pair (boot-a: root=PARTLABEL=rootfs-a
@@ -11,15 +11,6 @@
 set -eu
 case ${1:-} in
   slot-install) ;;
-  slot-post-install)
-    # After the boot slot is written (the manifest lists it after rootfs),
-    # aim the next reboot, whoever starts it, at the trial slot (systemd
-    # hands /run/systemd/reboot-param to the kernel). The install scripts of 0.2.9 and earlier pass this
-    # argument in a form systemd 257 refuses, so on those devices a plain
-    # reboot (steph reboot) must start the trial instead.
-    [ "${RAUC_SLOT_CLASS:-}" = boot ] || exit 0
-    printf '0 tryboot\n' >"${STEPHANIA_REBOOT_PARAM:-/run/systemd/reboot-param}"
-    exit 0 ;;
   *) exit 0 ;;
 esac
 [ "${RAUC_SLOT_CLASS:-}" = boot ] || { echo "bundle hook: unexpected slot class '${RAUC_SLOT_CLASS:-}'" >&2; exit 1; }
@@ -36,3 +27,11 @@ cap=$(blockdev --getsize64 "$dev" 2>/dev/null || stat -L -c %s "$dev")
 [ "$size" -le "$cap" ] || { echo "bundle hook: $img ($size bytes) does not fit $dev ($cap bytes)" >&2; exit 1; }
 echo "bundle hook: writing $img to $dev (${RAUC_SLOT_NAME:-boot}, slot ${RAUC_SLOT_BOOTNAME})"
 dd if="$src" of="$dev" bs=1M conv=fsync status=none
+# The boot slot is written last (the manifest lists it after rootfs): aim
+# the next reboot, whoever starts it, at the trial slot (systemd hands
+# /run/systemd/reboot-param to the kernel). The install scripts of 0.2.9
+# and earlier pass this argument in a form systemd 257 refuses, so on those
+# devices a plain reboot (steph reboot) must start the trial instead.
+# RAUC refuses to combine an install hook with a post-install hook, so this
+# runs here, after the write.
+printf '0 tryboot\n' >"${STEPHANIA_REBOOT_PARAM:-/run/systemd/reboot-param}"

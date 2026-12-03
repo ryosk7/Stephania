@@ -50,7 +50,7 @@ fi
 # Each boot slot gets the boot image of its own pair (os/rauc/bundle-hook):
 # a B install must boot rootfs-b with rauc.slot=B.
 unsquashfs -q -n -d "$w/bundle" "$dist/$name.raucb" manifest.raucm hook boot-a.vfat boot-b.vfat >/dev/null 2>&1 || fail "bundle content"
-grep -qx 'filename=hook' "$w/bundle/manifest.raucm" && grep -qE '^hooks=install;post-install;?$' "$w/bundle/manifest.raucm" && [ -x "$w/bundle/hook" ] \
+grep -qx 'filename=hook' "$w/bundle/manifest.raucm" && grep -qE '^hooks=install;?$' "$w/bundle/manifest.raucm" && [ -x "$w/bundle/hook" ] \
   || fail "bundle installs the boot slots without the per-slot hook"
 for slot in a b; do
   upper=$(echo "$slot" | tr a-z A-Z)

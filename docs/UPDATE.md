@@ -21,9 +21,9 @@ firmware partitions 2/3 (`os/rauc/system.conf`).
 Each boot partition's `cmdline.txt` names its own pair, so the update
 bundle carries both boot images (`boot-a.vfat`, `boot-b.vfat`). RAUC has
 one image per slot class; the bundle's slot-install hook
-(`os/rauc/bundle-hook`, `[image.boot] hooks=install;post-install`) writes the image
+(`os/rauc/bundle-hook`, `[image.boot] hooks=install`) writes the image
 whose cmdline matches the target slot's bootname. A B install therefore
-boots `root=PARTLABEL=rootfs-b rauc.slot=B`. Its slot-post-install step writes
+boots `root=PARTLABEL=rootfs-b rauc.slot=B`. After writing it, the hook writes
 `0 tryboot` to `/run/systemd/reboot-param`, so any next reboot starts the
 trial; devices on 0.2.9 or earlier, whose install scripts cannot restart
 into it (systemd 257 refuses their reboot argument), finish an update with
