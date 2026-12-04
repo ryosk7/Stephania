@@ -55,7 +55,13 @@ grep -qx 'filename=hook' "$w/bundle/manifest.raucm" && grep -qE '^hooks=install;
 for slot in a b; do
   upper=$(echo "$slot" | tr a-z A-Z)
   cmd=$(mtype -i "$w/bundle/boot-$slot.vfat" ::/cmdline.txt) || fail "bundle boot-$slot.vfat"
-  for want in "root=PARTLABEL=rootfs-$slot" "rauc.slot=$upper"; do
+  wants="root=PARTLABEL=rootfs-$slot rauc.slot=$upper"
+  # Pi boot images (they carry the kernel): panic=10, so a trial that
+  # panics before systemd arms the watchdog still resets back to the
+  # committed slot (os/image/build.sh). QEMU images get the kernel from the
+  # harness and stop on panic there.
+  if mdir -b -i "$w/bundle/boot-$slot.vfat" ::/vmlinuz >/dev/null 2>&1; then wants="$wants panic=10"; fi
+  for want in $wants; do
     case " $cmd " in *" $want "*) ;; *) fail "bundle boot-$slot.vfat cmdline lacks $want: $cmd" ;; esac
   done
 done
