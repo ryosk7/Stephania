@@ -251,32 +251,32 @@ of the cookie; roles and credentials are in [docs/AUTH.md](docs/AUTH.md).
 ### `stephctl` — maintenance from your laptop
 
 A single static binary for macOS, Linux and Windows, attached to every
-release. It wraps your system `ssh`/`scp` with a pinned device CA and
-short-lived certificates, so no SSH keys are ever stored.
+release. It keeps no password, token or key: each command asks the device,
+and you allow it in Stephania Connect on your phone. It wraps your system
+`ssh`/`scp` with a pinned device CA and short-lived certificates.
 
 ```text
-stephctl login [<device>] [--username <name>] [--password-stdin] [--trust <fingerprint>]
-stephctl logout [<device>]
-stephctl devices
-stephctl ssh [<device>] [--root] [--keep-window] [--code <code>] [-- <command…>]
-stephctl cp [--root] [--keep-window] [--code <code>] <src…> <dst>     (scp syntax, device:path)
-stephctl window [<device>] [--close | --revoke <serial>]
-stephctl forget <device>
+stephctl ssh [<device>] [--root] [-- <command…>]
+stephctl cp [--root] <src…> <dst>     (scp syntax, device:path)
+stephctl metrics [<device>] [<names>] [--range <r>] [--watch] [--json]
+stephctl activity [<device>] [--kind <prefix>] [--limit <n>] [--json]
+stephctl update [stephctl | device [<device>]] [--check] [--no-wait]
+stephctl version | devices | forget <device>
 ```
 
 ```bash
-stephctl login                          # finds the device over mDNS, compare the fingerprint with Connect
-stephctl ssh                            # asks for the code shown in Connect, opens a 'maint' shell
+stephctl ssh                            # finds the device, allow it in Connect, opens a 'maint' shell
 stephctl ssh -- steph status            # run one command
 stephctl cp ./update.raucb stephania-1a2b:/var/lib/stephania/inbox/
-stephctl ssh --root                     # asks for the separate root code from Connect
-stephctl window --revoke 42             # revoke one certificate of the open window
+stephctl ssh --root                     # Connect asks you to allow a root session
+stephctl update                         # stephctl, then the device, to the latest release
 ```
 
-A window closes by itself (after at most 60 minutes, 30 for root) or when
-the last session `stephctl` started ends, and closing a window ends its SSH
-sessions. Details:
-[docs/MAINTENANCE.md](docs/MAINTENANCE.md).
+The first time, allowing it in Connect also hands the Mac the device's
+certificate (Universal Clipboard), so nothing is compared by eye. A window
+closes when `stephctl` exits (or after at most 60 minutes, 30 for root),
+and closing a window ends its SSH sessions. Details:
+[docs/MAINTENANCE.md](docs/MAINTENANCE.md), [docs/AUTH.md](docs/AUTH.md) "Approvals".
 
 ### `steph` — on the device
 

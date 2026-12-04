@@ -1,9 +1,7 @@
-//! What stephctl remembers. `devices.toml` in the config directory holds
-//! each device's name, addresses, port and pinned CA (no secrets). Studio
-//! sessions are kept in the OS credential store (macOS Keychain, Windows
-//! Credential Manager, the Linux kernel keyring). Where no credential
-//! store works, or with `STEPHCTL_SESSION_STORE=file`, they go to a 0600
-//! file next to `devices.toml` instead.
+//! What stephctl remembers: `devices.toml` in the config directory, each
+//! device's name, addresses, port and pinned CA. Public data only: stephctl
+//! keeps no credential anywhere (no keychain, no session file). Every
+//! operation is approved in Stephania Connect (docs/AUTH.md "Approvals").
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -26,35 +24,6 @@ pub struct Device {
 struct DevicesFile {
     #[serde(default, rename = "device")]
     devices: Vec<Device>,
-}
-
-/// A Studio sign-in (cookie + CSRF token), or a LAN token issued for this
-/// computer by Stephania Connect (`stephctl pair`; `token` set, no expiry).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Session {
-    #[serde(default)]
-    pub cookie: String,
-    #[serde(default)]
-    pub csrf_token: String,
-    pub expires_at_unix: u64,
-    pub username: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_id: Option<String>,
-}
-
-impl Session {
-    pub fn paired(token: String, token_id: String) -> Self {
-        Self { expires_at_unix: u64::MAX, username: "owner".into(), token: Some(token), token_id: Some(token_id), ..Self::default() }
-    }
-
-    pub fn auth(&self) -> crate::api::Auth<'_> {
-        match &self.token {
-            Some(t) => crate::api::Auth::Bearer(t),
-            None => crate::api::Auth::Session { cookie: &self.cookie, csrf: &self.csrf_token },
-        }
-    }
 }
 
 pub fn config_dir() -> PathBuf {
@@ -106,62 +75,6 @@ pub fn remove_device(name: &str) -> Result<bool, String> {
     all.retain(|d| d.name != name);
     save_devices(&all)?;
     Ok(all.len() != before)
-}
-
-// --- Sessions -------------------------------------------------------------
-
-const SERVICE: &str = "stephctl";
-
-fn file_store() -> bool {
-    std::env::var("STEPHCTL_SESSION_STORE").map(|v| v == "file").unwrap_or(false)
-}
-
-fn session_file(name: &str) -> PathBuf { config_dir().join("sessions").join(format!("{name}.json")) }
-
-fn write_private(path: &PathBuf, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    use std::io::Write;
-    options.open(path).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-pub fn save_session(name: &str, session: &Session) -> Result<(), String> {
-    let text = serde_json::to_string(session).map_err(|e| e.to_string())?;
-    if !file_store() {
-        match keyring::Entry::new(SERVICE, name).and_then(|e| e.set_password(&text)) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(session_file(name));
-                return Ok(());
-            }
-            Err(e) => eprintln!("stephctl: credential store unavailable ({e}); keeping the session in a private file"),
-        }
-    }
-    write_private(&session_file(name), &text)
-}
-
-pub fn load_session(name: &str) -> Option<Session> {
-    let text = if file_store() {
-        None
-    } else {
-        keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password()).ok()
-    };
-    let text = text.or_else(|| std::fs::read_to_string(session_file(name)).ok())?;
-    serde_json::from_str(&text).ok()
-}
-
-pub fn delete_session(name: &str) {
-    if let Ok(entry) = keyring::Entry::new(SERVICE, name) {
-        let _ = entry.delete_credential();
-    }
-    let _ = std::fs::remove_file(session_file(name));
 }
 
 #[cfg(test)]

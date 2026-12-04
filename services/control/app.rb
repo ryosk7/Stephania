@@ -1455,8 +1455,9 @@ class Control < Sinatra::Base
     der
   end
 
-  # The pinned device CA, for `stephctl login` to pin after the person
-  # compares its fingerprint with Connect. Never installed as a root.
+  # The pinned device CA, for stephctl's first contact to pin once it
+  # matches the pin Connect hands over (docs/AUTH.md "Approvals"). Never
+  # installed as a root.
   get "/device-ca.pem" do
     path = settings.lan&.device_ca_path
     fail_with 404, "not_found", "device PKI is not configured" unless path && File.file?(path)

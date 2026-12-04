@@ -1,28 +1,17 @@
 //! HTTPS to the device's control plane (port 9443), trusting only the
 //! pinned device CA: no system trust store, no fallback. The one exception
-//! is the first fetch of `/device-ca.pem`, whose fingerprint the user
-//! confirms. No SNI is sent: a ClientHello that names the device gets the
+//! is the first fetch of `/device-ca.pem`, which stephctl checks against the
+//! pin Connect hands over when it approves a first contact before any token
+//! is sent (docs/AUTH.md "Approvals"). No SNI is sent: a ClientHello that names the device gets the
 //! PC CA chain (for browsers), every other one the pinned chain.
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-pub const COOKIE: &str = "stephania_session";
-
-/// How a call authenticates.
-#[derive(Clone, Copy, Debug)]
-pub enum Auth<'a> {
-    /// A Studio session (cookie + CSRF token).
-    Session { cookie: &'a str, csrf: &'a str },
-    /// A LAN token issued for this computer (stephctl pair).
-    Bearer(&'a str),
-}
-
 pub struct Response {
     pub status: u16,
     pub body: Value,
-    pub set_cookie: Option<String>,
     pub retry_after: Option<u64>,
 }
 
@@ -46,14 +35,11 @@ fn agent(tls: TlsConfig) -> ureq::Agent {
 }
 
 /// First contact only: download the device CA certificate without
-/// verifying the server, so its fingerprint can be shown and compared with
-/// Connect. Devices from before the PC CA serve it as `/ca.pem`.
+/// verifying the server; it is trusted only once it matches the pin
+/// Connect hands over.
 pub fn fetch_ca_unverified(address: &str, port: u16) -> Result<String, String> {
     let agent = agent(TlsConfig::builder().disable_verification(true).use_sni(false).build());
     let mut resp = agent.get(&format!("{}/device-ca.pem", base_url(address, port))).call().map_err(|e| e.to_string())?;
-    if resp.status().as_u16() == 404 {
-        resp = agent.get(&format!("{}/ca.pem", base_url(address, port))).call().map_err(|e| e.to_string())?;
-    }
     if resp.status().as_u16() != 200 {
         return Err(format!("{} answered {} for /device-ca.pem", address, resp.status().as_u16()));
     }
@@ -72,13 +58,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, data).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The first 16 bytes as 8 groups of 4 upper-case hex digits, as Connect
-/// shows it (`shortFingerprint` in packages/provisioning-client).
-pub fn short_fingerprint(sha256_hex: &str) -> String {
-    sha256_hex.get(..32).unwrap_or(sha256_hex).to_uppercase().as_bytes().chunks(4)
-        .map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(" ")
-}
-
 pub struct Client {
     agent: ureq::Agent,
     base: String,
@@ -91,18 +70,12 @@ impl Client {
         Ok(Self { agent: agent(TlsConfig::builder().root_certs(roots).use_sni(false).build()), base: base_url(address, port) })
     }
 
-    /// One request. A Studio session adds the cookie, and the CSRF token on
-    /// state-changing calls; a paired token (stephctl pair) is a bearer.
-    pub fn call(&self, method: &str, path: &str, body: Option<&Value>, auth: Option<Auth<'_>>) -> Result<Response, ureq::Error> {
+    /// One request, with the approval token as a bearer when given.
+    pub fn call(&self, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Response, ureq::Error> {
         let url = format!("{}{path}", self.base);
         let mut headers: Vec<(&str, String)> = Vec::new();
-        match auth {
-            Some(Auth::Session { cookie, csrf }) => {
-                headers.push(("Cookie", format!("{COOKIE}={cookie}")));
-                if method != "GET" { headers.push(("X-CSRF-Token", csrf.to_string())); }
-            }
-            Some(Auth::Bearer(token)) => headers.push(("Authorization", format!("Bearer {token}"))),
-            None => {}
+        if let Some(token) = token {
+            headers.push(("Authorization", format!("Bearer {token}")));
         }
         let mut resp = match method {
             "GET" => {
@@ -122,24 +95,16 @@ impl Client {
             }
         };
         let status = resp.status().as_u16();
-        let set_cookie = resp.headers().get_all("set-cookie").iter()
-            .filter_map(|v| v.to_str().ok())
-            .find_map(|v| v.strip_prefix(&format!("{COOKIE}=")).map(|rest| rest.split(';').next().unwrap_or("").to_string()));
         let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         let body = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
-        Ok(Response { status, body, set_cookie, retry_after })
+        Ok(Response { status, body, retry_after })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn short_fingerprint_matches_connect() {
-        assert_eq!(short_fingerprint(&"ab".repeat(32)), "ABAB ABAB ABAB ABAB ABAB ABAB ABAB ABAB");
-    }
 
     #[test]
     fn ipv6_addresses_are_bracketed() {
