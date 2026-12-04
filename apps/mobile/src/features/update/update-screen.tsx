@@ -6,6 +6,7 @@ import {router} from 'expo-router';
 import {View} from 'react-native';
 import {DeviceGate, useDeviceClient, type DeviceClient} from '@/shared/device';
 import {Card, Footnote, Headline, List, ListIcon, Notice, PrimaryButton, Screen, SecondaryButton, StatusView, Title, TopBar} from '@/shared/ui';
+import {TrialLog} from './trial-log';
 import {updateView, type UpdateView} from './update';
 import {useUpdate} from './use-update';
 
@@ -42,6 +43,7 @@ function Update({client}: {client: DeviceClient}) {
         <List.Row title="Installed version" leading={<ListIcon icon="info" />} value={<Headline>{view.installed}</Headline>} />
       </List.Section>
       <StateCard view={view} />
+      {view.log && view.log.length > 0 && <TrialLog lines={view.log} />}
       {error !== '' && <Notice tone="warning">{error}</Notice>}
       <Footnote>Streaming must be stopped while the device installs. If the new version does not start, the device goes back to the version it had.</Footnote>
     </Screen>

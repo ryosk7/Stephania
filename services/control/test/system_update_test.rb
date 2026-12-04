@@ -23,7 +23,9 @@ class SystemUpdateTest < Minitest::Test
     @systemctl = File.join(@dir, "systemctl")
     File.write(@systemctl, "#!/bin/sh\necho \"$*\" >>#{@log}\n[ ! -e #{@dir}/refuse ]\n")
     File.chmod(0o755, @systemctl)
-    Control.system_update = SystemUpdate.new(dir: @dir, version_file: File.join(@dir, "version"), systemctl: @systemctl)
+    @reports = File.join(@dir, "update-report")
+    Dir.mkdir(@reports)
+    Control.system_update = SystemUpdate.new(dir: @dir, version_file: File.join(@dir, "version"), systemctl: @systemctl, report_dir: @reports)
     header "Host", "localhost"
     header "Content-Type", "application/json"
     header "Authorization", "Bearer #{TOKEN}"
@@ -40,7 +42,7 @@ class SystemUpdateTest < Minitest::Test
   def test_idle_before_any_check
     get "/api/v1/system/update"
     assert_equal 200, last_response.status
-    assert_equal({"state" => "idle", "current" => "0.2.6", "latest" => nil, "size" => nil, "downloaded" => nil, "message" => nil, "at" => nil}, body)
+    assert_equal({"state" => "idle", "current" => "0.2.6", "latest" => nil, "size" => nil, "downloaded" => nil, "message" => nil, "log" => nil, "at" => nil}, body)
   end
 
   def test_check_and_install_start_their_units_without_waiting
@@ -50,6 +52,47 @@ class SystemUpdateTest < Minitest::Test
     post "/api/v1/system/update"
     assert_equal 202, last_response.status, last_response.body
     assert_equal ["start --no-block stephania-update-fetch@check.service", "start --no-block stephania-update-fetch@install.service"], started
+  end
+
+  def write_report(**fields) = File.write(File.join(@reports, "last-trial.json"), JSON.generate(fields))
+
+  def test_a_rejected_trial_is_reported_with_its_reason_and_log
+    @now = Time.now.to_i
+    write_state(state: "rebooting", current: "0.2.6", latest: "0.2.7", at: @now - 300)
+    write_report(slot: "B", version: nil, reason: "the new version did not finish starting", at: @now - 10,
+      log: ["--- kernel log before the reset (pstore)", "Kernel panic - not syncing: VFS: Unable to mount root fs"])
+    get "/api/v1/system/update"
+    assert_equal "failed", body["state"]
+    assert_equal "Version 0.2.7: the new version did not finish starting", body["message"]
+    assert_equal ["--- kernel log before the reset (pstore)", "Kernel panic - not syncing: VFS: Unable to mount root fs"], body["log"]
+  end
+
+  def test_a_report_from_before_this_install_is_ignored
+    @now = Time.now.to_i
+    write_report(slot: "B", version: "0.2.7", reason: "old failure", at: @now - 600, log: ["old"])
+    write_state(state: "rebooting", current: "0.2.6", latest: "0.2.8", at: @now - 300)
+    get "/api/v1/system/update"
+    assert_equal ["rebooting", nil, nil], body.values_at("state", "message", "log")
+  end
+
+  def test_a_report_does_not_hide_a_finished_update
+    @now = Time.now.to_i
+    File.write(File.join(@dir, "version"), "0.2.7\n")
+    write_state(state: "rebooting", current: "0.2.6", latest: "0.2.7", at: @now - 300)
+    write_report(slot: "B", version: "0.2.7", reason: "x", at: @now - 10, log: [])
+    get "/api/v1/system/update"
+    assert_equal "up_to_date", body["state"]
+  end
+
+  def test_a_malformed_report_is_ignored
+    @now = Time.now.to_i
+    write_state(state: "rebooting", current: "0.2.6", latest: "0.2.7", at: @now - 300)
+    File.write(File.join(@reports, "last-trial.json"), "{not json")
+    get "/api/v1/system/update"
+    assert_equal "rebooting", body["state"]
+    write_report(at: "soon", reason: "x")
+    get "/api/v1/system/update"
+    assert_equal "rebooting", body["state"]
   end
 
   def test_download_progress_comes_from_the_partial_file

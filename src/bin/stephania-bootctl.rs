@@ -23,7 +23,7 @@
 #[cfg(unix)]
 fn main() {
     use std::path::PathBuf;
-    use stephania::bootctl::{self, BootCtl, Config, DataSnapshot, Decision};
+    use stephania::bootctl::{self, report, BootCtl, Config, DataSnapshot, Decision};
 
     let env = |k: &str, d: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_owned());
     let die = |e: String| -> ! { eprintln!("stephania-bootctl: {e}"); std::process::exit(1) };
@@ -47,6 +47,22 @@ fn main() {
         let mut parts = reboot.split_whitespace();
         let _ = std::process::Command::new(parts.next().unwrap_or("true")).args(parts).status();
     };
+    // Why a trial failed (docs/UPDATE.md "When a trial fails"). Writing it
+    // never stands in the way of the rollback itself.
+    let report_dir = PathBuf::from(env("STEPHANIA_TRIAL_REPORT_DIR", "/var/lib/stephania/update-report"));
+    let pstore_dirs: Vec<PathBuf> = env("STEPHANIA_PSTORE_DIRS", "/sys/fs/pstore:/var/lib/systemd/pstore").split(':').map(PathBuf::from).collect();
+    let version_file = env("STEPHANIA_VERSION_FILE", "/etc/stephania-version");
+    let report = |slot: &str, reason: String, own_version: bool, with_pstore: bool| {
+        let pstore = if with_pstore { report::pstore_lines(&pstore_dirs, report::LOG_LINES) } else { Vec::new() };
+        let r = report::Report {
+            slot: slot.to_string(),
+            version: if own_version { std::fs::read_to_string(&version_file).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) } else { None },
+            reason,
+            at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            log: report::combined_log(pstore, report::trial_log_lines(&report_dir, report::LOG_LINES)),
+        };
+        if let Err(e) = report::write(&report_dir, &r) { eprintln!("stephania-bootctl: could not keep the trial report: {e}"); }
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).cloned().unwrap_or_else(|| die("missing argument".into()));
     let rauc = |what: &str, slot: &str| {
@@ -65,6 +81,12 @@ fn main() {
         },
         Some("get-current") => ctl.booted().and_then(|b| b.ok_or_else(|| "booted partition is not a known slot".into())).map(|b| println!("{b}")),
         Some("guard") => bootctl::install_guard(&socket),
+        // Exit 0 only on the boot of a pending trial (stephania-trial-log.service).
+        Some("is-trial") => match ctl.decide() {
+            Ok(Decision::CheckTrial(_)) => Ok(()),
+            Ok(_) => std::process::exit(1),
+            Err(e) => Err(e),
+        },
         Some("check-version") => {
             let mount = std::env::var_os("RAUC_BUNDLE_MOUNT_POINT").map(PathBuf::from).unwrap_or_else(|| die("RAUC_BUNDLE_MOUNT_POINT is not set (run as RAUC pre-install handler)".into()));
             let manifest = std::fs::read_to_string(mount.join("manifest.raucm")).unwrap_or_else(|e| die(format!("bundle manifest: {e}")));
@@ -76,6 +98,7 @@ fn main() {
             Ok(Decision::Nothing) => { eprintln!("stephania-bootctl: no trial pending"); Ok(()) }
             Ok(Decision::TrialFailed(slot)) => {
                 eprintln!("stephania-bootctl: trial of {slot} did not reach confirmation; marking it bad");
+                report(&slot, "the new version did not finish starting (it crashed, hung or lost power before its checks), so the device went back".into(), false, true);
                 rauc("mark-bad", "other");
                 ctl.discard_snapshot_if_unneeded(&snapshot);
                 Ok(())
@@ -89,6 +112,7 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("stephania-bootctl: {slot} unhealthy ({e}); rolling back");
+                    report(&slot, format!("the new version started but failed its checks ({e}), so the device went back"), true, false);
                     rauc("mark-bad", "booted");
                     reboot();
                     Err("trial failed health checks".into())
@@ -101,6 +125,7 @@ fn main() {
         Some("deadline") => match ctl.decide() {
             Ok(Decision::CheckTrial(slot)) => {
                 eprintln!("stephania-bootctl: trial of {slot} not confirmed before the deadline; rolling back");
+                report(&slot, "the new version started but was not confirmed healthy within 10 minutes, so the device went back".into(), true, false);
                 rauc("mark-bad", "booted");
                 reboot();
                 Ok(())
@@ -109,7 +134,7 @@ fn main() {
             Err(e) => Err(e),
         },
         _ => {
-            eprintln!("usage: stephania-bootctl get-primary|set-primary <s>|get-state <s>|set-state <s> good|bad|get-current|confirm|guard|check-version|health|snapshot|restore-data|deadline");
+            eprintln!("usage: stephania-bootctl get-primary|set-primary <s>|get-state <s>|set-state <s> good|bad|get-current|confirm|is-trial|guard|check-version|health|snapshot|restore-data|deadline");
             std::process::exit(2);
         }
     };

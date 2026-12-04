@@ -1097,7 +1097,7 @@ components:
         document: {$ref: "scene.schema.json"}
     SystemUpdate:
       type: object
-      required: [state, current, latest, size, downloaded, message, at]
+      required: [state, current, latest, size, downloaded, message, log, at]
       properties:
         state:
           type: string
@@ -1107,6 +1107,13 @@ components:
         size: {type: [integer, "null"], description: Bundle size in bytes while downloading or later}
         downloaded: {type: [integer, "null"], description: Bytes downloaded so far (state downloading)}
         message: {type: [string, "null"], description: Why it failed (state failed)}
+        log:
+          type: [array, "null"]
+          description: >-
+            When the new version was installed but did not start or failed its
+            checks (docs/UPDATE.md "When a trial fails"): the end of its log,
+            and of the kernel log a panic left in RAM. Null otherwise.
+          items: {type: string}
         at: {type: [integer, "null"], description: Unix time of the last state change}
     MaintenanceWindow:
       type: object

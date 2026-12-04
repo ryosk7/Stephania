@@ -1,3 +1,7 @@
 # Appended to config.txt in each boot partition (boot-a, boot-b).
 # Hardware watchdog for systemd (os/systemd/10-stephania-watchdog.conf).
 dtparam=watchdog=on
+# Kernel log kept in RAM across a reset (pstore/ramoops): after a trial
+# that panics, the committed slot reads why (docs/UPDATE.md "When a trial
+# fails"). Pi 5 overlay; the QEMU harness ignores config.txt.
+dtoverlay=ramoops-pi5

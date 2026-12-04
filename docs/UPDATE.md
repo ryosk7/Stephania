@@ -136,6 +136,34 @@ Tested by `ci/update-fetch-test.sh` (decisions, download, refusal,
 reporting, against a fake release server) and
 `services/control/test/system_update_test.rb` (API, roles, stale runs).
 
+## When a trial fails
+
+A rejected trial says why, so nobody needs a screen on the device. The
+reason is kept in `/var/lib/stephania/update-report/last-trial.json`
+(on the data partition, world-readable, written atomically by root,
+`src/bootctl/report.rs`):
+
+- **During the trial** `stephania-trial-log.service` (only when
+  `stephania-bootctl is-trial`) streams the journal of that boot, from its
+  start, into `trial.log` next to it (at most 4 MiB; ext4 commits every
+  5 s). It survives a later hang, crash or power loss.
+- **A kernel panic** leaves the kernel log in RAM: `dtoverlay=ramoops-pi5`
+  reserves it, the board resets after 10 s (`panic=10`), and the committed
+  slot finds it in pstore (`/sys/fs/pstore`, or where systemd-pstore
+  moved it).
+- **Whoever rejects the trial writes the report**: the trial itself when
+  its checks fail or the deadline passes (with its version), the committed
+  slot when the trial never reached confirmation (with the panic's kernel
+  log). Each report has the reason and the last 40 lines of each log.
+- `GET /system/update` reports `failed` with `Version <v>: <reason>` and
+  the lines in `log` when the report is newer than the install, instead of
+  `rebooting`; Connect's Software update screen shows both.
+
+The reader is the slot that was running before the update, so a device
+shows this from the update after the one that brought it (a device on
+v0.2.11 or earlier rejecting a trial keeps only `trial.log`, readable in
+a maintenance session).
+
 ## Verified in CI (`.github/workflows/os.yml`, `ci/update-e2e.sh`)
 Real RAUC v1.15 (built from source) on a 6.8 kernel. Found while setting this up: on kernels whose dm-verity status carries an FEC field (`V -`), RAUC v1.15 refuses to mount verity bundles; the image must pin a kernel/RAUC pair that agree (risk register) with verity bundles on loop devices, test-only
 signing PKI generated per run, emulated tryboot firmware:
@@ -147,7 +175,9 @@ snapshot private (0700/0600); healthy trial committed; unhealthy trial
 rolled back and marked bad;
 crashed trial falls back by the firmware rule; data migrated by a rejected
 or crashed trial restored to the pre-update snapshot (exactly once),
-committed data kept; unconfirmed trial rejected at the deadline. The
+committed data kept; unconfirmed trial rejected at the deadline; each
+rejection leaves a report with its reason (and, after a crash, the trial's
+log and a panic's kernel log). The
 watchdog itself needs hardware (Q-BOOT).
 
 ## Not yet done

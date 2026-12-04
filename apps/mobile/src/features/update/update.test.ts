@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest';
 import type {SystemUpdate} from '@/shared/device';
 import {isActive, updateView} from './update';
 
-const base: SystemUpdate = {state: 'idle', current: '0.2.7', latest: null, size: null, downloaded: null, message: null, at: null};
+const base: SystemUpdate = {state: 'idle', current: '0.2.7', latest: null, size: null, downloaded: null, message: null, log: null, at: null};
 const at = (state: SystemUpdate['state'], more: Partial<SystemUpdate> = {}): SystemUpdate => ({...base, state, at: 1000, ...more});
 const states: SystemUpdate['state'][] = ['idle', 'checking', 'up_to_date', 'available', 'downloading', 'installing', 'rebooting', 'failed'];
 
@@ -20,6 +20,12 @@ describe('software update screen', () => {
     expect(updateView(base).action).toEqual({kind: 'check', title: 'Check for updates'});
     expect(updateView(at('up_to_date', {latest: '0.2.7'}))).toMatchObject({title: 'Up to date', action: {kind: 'check'}});
     expect(updateView(at('failed', {message: 'not enough free space'}))).toMatchObject({detail: 'not enough free space', action: {kind: 'check'}});
+  });
+
+  it('says when the new version was tried and did not start, with its log', () => {
+    const v = updateView(at('failed', {latest: '0.2.12', message: 'Version 0.2.12: the new version did not finish starting', log: ['Kernel panic']}));
+    expect(v).toMatchObject({title: 'The new version did not start', detail: 'Version 0.2.12: the new version did not finish starting', log: ['Kernel panic'], action: {kind: 'check'}});
+    expect(updateView(at('failed', {message: 'the download failed'})).log).toBeUndefined();
   });
 
   it('installs a newer release', () => {

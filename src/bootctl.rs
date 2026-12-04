@@ -18,6 +18,8 @@
 //!
 //! State (`pending`, per-slot good/bad) lives in a small JSON file on the
 //! persistent data partition; all files are written atomically.
+pub mod report;
+
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;

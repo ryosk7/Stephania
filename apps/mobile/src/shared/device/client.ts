@@ -29,7 +29,9 @@ export type StoredScene = {id: string; revision: number; document: {name: string
 /** GET /system/update (docs/UPDATE.md "Updating from the network"). */
 export type SystemUpdate = {
   state: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'installing' | 'rebooting' | 'failed';
-  current: string | null; latest: string | null; size: number | null; downloaded: number | null; message: string | null; at: number | null;
+  current: string | null; latest: string | null; size: number | null; downloaded: number | null; message: string | null;
+  /** End of the log of a new version that did not start or failed its checks (docs/UPDATE.md "When a trial fails"). */
+  log: string[] | null; at: number | null;
 };
 export type AudioInput = {id: 'hdmi' | 'mic'; enabled: boolean; device: string; channels: number; gain_db: number; muted: boolean};
 

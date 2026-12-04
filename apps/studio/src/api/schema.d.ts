@@ -2396,6 +2396,8 @@ export interface components {
             downloaded: number | null;
             /** @description Why it failed (state failed) */
             message: string | null;
+            /** @description When the new version was installed but did not start or failed its checks (docs/UPDATE.md "When a trial fails"): the end of its log, and of the kernel log a panic left in RAM. Null otherwise. */
+            log: string[] | null;
             /** @description Unix time of the last state change */
             at: number | null;
         };
