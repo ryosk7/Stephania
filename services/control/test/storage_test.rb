@@ -30,9 +30,10 @@ class StorageTest < Minitest::Test
       path = File.join(dir, "control.db")
       Control.configure_storage(path)
       Control.configure_storage(path)
-      assert_equal 7, Control.db[:schema_info].get(:version)
+      assert_equal Dir[File.join(Control::MIGRATIONS, "*.rb")].size, Control.db[:schema_info].get(:version)
       assert Control.db.table_exists?(:scene_revisions)
       assert Control.db.table_exists?(:camera_credentials)
+      assert Control.db.table_exists?(:approvals)
     end
   end
 

@@ -207,7 +207,10 @@ paths:
         client_addr}), maintenance.certificate_revoked ({actor, serial}),
         maintenance.window_closed ({actor}, when closed
         through the API or by an account change), system.update_check_started /
-        system.update_started ({actor}), output.changed
+        system.update_started ({actor}), approval.requested /
+        approval.conflict ({id, client, client_addr, scope}),
+        approval.approved / approval.denied ({id, client, scope, actor}),
+        output.changed
         ({configured}; never the URL or key). Comment lines are
         keepalives (every 15 s). Slow consumers are disconnected. Unknown
         event names must be ignored.
@@ -586,6 +589,96 @@ paths:
       responses:
         "204": {description: Revoked}
         default: {$ref: "#/components/responses/Error"}
+  /approvals:
+    post:
+      summary: Ask the owner to approve one operation (no credentials)
+      description: |
+        docs/AUTH.md "Approvals". The computer makes a token
+        (`t3g_` + 64 hex), sends only its SHA-256 and waits, reading
+        /approvals/current with the token. Once the owner approves in
+        Connect the token works for the scope's routes until
+        expires_at_unix or DELETE /approvals/current. A request waits 120 s.
+        A second request while one waits refuses both (409
+        approval_conflict; both become state conflict).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client, scope, token_sha256]
+              properties:
+                client: {type: string, minLength: 1, maxLength: 64, description: "The computer's name, shown in Connect"}
+                scope: {$ref: "#/components/schemas/ApprovalScope"}
+                token_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+                first_contact: {type: boolean, default: false, description: "The computer has not pinned this device yet; Connect copies the CA pin to the clipboard when it approves"}
+      responses:
+        "201":
+          description: Waiting for the owner
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Approval"}
+        default: {$ref: "#/components/responses/Error"}
+    get:
+      summary: Requests waiting and recent conflicts (admins; what Connect shows)
+      responses:
+        "200":
+          description: Open requests, oldest first
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/Approval"}}
+        default: {$ref: "#/components/responses/Error"}
+  /approvals/current:
+    get:
+      summary: The approval of the token sent (approval tokens only, in any state)
+      responses:
+        "200":
+          description: State
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Approval"}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      summary: End the approval of the token sent (the computer is done)
+      responses:
+        "204": {description: Ended}
+        default: {$ref: "#/components/responses/Error"}
+  /approvals/{id}/approve:
+    post:
+      summary: Approve a waiting request (admins)
+      description: Maintenance scopes need the maintenance code (the root code for maintenance_root); other scopes take no body.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{8}$"}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                code: {type: string, pattern: "^[0-9]{6}$"}
+      responses:
+        "200":
+          description: Approved
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Approval"}
+        default: {$ref: "#/components/responses/Error"}
+  /approvals/{id}/deny:
+    post:
+      summary: Deny a waiting request (admins)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{8}$"}}
+      responses:
+        "200":
+          description: Denied
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Approval"}
+        default: {$ref: "#/components/responses/Error"}
   /maintenance:
     get:
       summary: Maintenance window state (admin only)
@@ -621,8 +714,12 @@ paths:
         on port 22, reachable from private addresses only. Loopback, IPv6
         link-local and the device's own addresses are refused (422).
         Five wrong codes lock code entry (429 with Retry-After).
+        With an approval token (maintenance or maintenance_root scope) send
+        no body: the window opens once with the code Connect sent when it
+        approved (root for maintenance_root); a second call answers 409
+        approval_used.
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -1070,6 +1167,26 @@ components:
         channels: {enum: [1, 2]}
         gain_db: {type: number, minimum: -60, maximum: 12}
         muted: {type: boolean}
+    ApprovalScope:
+      type: string
+      enum: [status, update, maintenance, maintenance_root]
+      description: |
+        status: GET /system/update, /telemetry, /telemetry/series, /activity.
+        update: GET /system/update, POST /system/update/check, POST /system/update.
+        maintenance, maintenance_root: the /maintenance routes (one window).
+    Approval:
+      type: object
+      additionalProperties: false
+      required: [id, client, client_addr, scope, state, first_contact, created_at_unix, expires_at_unix]
+      properties:
+        id: {type: string, pattern: "^[0-9a-f]{8}$"}
+        client: {type: string}
+        client_addr: {type: string}
+        scope: {$ref: "#/components/schemas/ApprovalScope"}
+        state: {type: string, enum: [pending, approved, denied, conflict]}
+        first_contact: {type: boolean}
+        created_at_unix: {type: integer}
+        expires_at_unix: {type: integer, description: "pending: when the request lapses; approved: when the token stops working"}
     CameraCredential:
       type: object
       required: [id, label, created_at_unix, expires_at_unix]
