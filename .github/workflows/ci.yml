@@ -255,6 +255,46 @@ jobs:
           path: audio-results/
           retention-days: 3
 
+  arm64-audio-graph:
+    # Venue audio (docs/AUDIO.md "Venue audio"): stephania-audio as a
+    # PipeWire node at the PA quantum (128 frames) while x264 loads every
+    # core. Routing is verified sample by sample (PA = mic only, Program =
+    # mic + HDMI, no added latency) and the node must miss no cycle.
+    needs: [plan, arm64-build]
+    if: needs.plan.outputs.media == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends pipewire pipewire-bin libpipewire-0.3-dev pkg-config libx264-164 libavcodec60 libavutil58 ffmpeg
+      - name: Rust toolchain (stable)
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: audio-graph
+      - run: |
+          cargo clippy --locked -p stephania-audio --all-targets -- -D warnings
+          cargo test --locked -p stephania-audio
+          cargo build --release --locked -p stephania-audio
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-native-binaries
+          path: ci-native
+      - run: chmod +x ci-native/stephania-ci-encode
+      - name: Venue audio graph under encoder load (20s)
+        run: timeout --kill-after=5s 90 bash ci/audio-graph.sh target/release/stephania-audio target/release/stephania-audio-probe ci-native/stephania-ci-encode audio-graph-results
+      - name: Publish venue audio results even on failure
+        if: always()
+        run: if [[ -f audio-graph-results/summary.md ]]; then cat audio-graph-results/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: audio-graph
+          path: audio-graph-results/
+          retention-days: 3
+
   arm64-quality:
     needs: [plan, arm64-build]
     if: needs.plan.outputs.media == 'true'
@@ -307,7 +347,7 @@ jobs:
 
   ci-gate:
     if: always()
-    needs: [plan, rust-check, arm64-build, arm64-logical, arm64-transport, arm64-composition, arm64-audio, arm64-quality, arm64-soak]
+    needs: [plan, rust-check, arm64-build, arm64-logical, arm64-transport, arm64-composition, arm64-audio, arm64-audio-graph, arm64-quality, arm64-soak]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -339,6 +379,7 @@ jobs:
           TRANSPORT: ${{ needs.arm64-transport.result }}
           COMPOSITION: ${{ needs.arm64-composition.result }}
           AUDIO: ${{ needs.arm64-audio.result }}
+          AUDIO_GRAPH: ${{ needs.arm64-audio-graph.result }}
           QUALITY: ${{ needs.arm64-quality.result }}
           SOAK: ${{ needs.arm64-soak.result }}
           SOAK_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.soak }}
@@ -354,7 +395,7 @@ jobs:
           # and must have been skipped otherwise (nothing silently missing).
           expect() { if [[ "$1" == true ]]; then test "$2" = success; else test "$2" = skipped; fi; }
           expect "$RUST_SELECTED" "$RUST"
-          for result in "$BUILD" "$LOGICAL" "$TRANSPORT" "$COMPOSITION" "$AUDIO" "$QUALITY"; do expect "$MEDIA_SELECTED" "$result"; done
+          for result in "$BUILD" "$LOGICAL" "$TRANSPORT" "$COMPOSITION" "$AUDIO" "$AUDIO_GRAPH" "$QUALITY"; do expect "$MEDIA_SELECTED" "$result"; done
 
   arm64-soak:
     if: github.event_name == 'workflow_dispatch' && inputs.soak

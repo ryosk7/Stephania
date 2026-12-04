@@ -64,6 +64,41 @@ device, gain slider (applied live) and mute.
 - Playwright: configure, persist across reload, apply to the engine, refuse
   unsafe device names.
 
+## Venue audio (in progress, #126)
+Stephania is also to drive the venue PA, monitors and a call return
+through a USB audio interface. Program for the stream stays as described
+above; the venue path is separate so that a stream reconnect or an engine
+restart never silences the room.
+
+- **PipeWire** owns devices, clock domains (adaptive resampling between USB
+  devices), low-latency scheduling and hotplug. WirePlumber only discovers
+  devices; its linking policy is off, so nothing reaches the PA unless
+  Stephania linked it.
+- **stephania-audio** (`services/audio`) is one PipeWire filter node with
+  named mono ports. Each graph cycle it mixes inputs into outputs on
+  PipeWire's real-time thread (allocation- and lock-free). The bridge to
+  libpipewire is `services/audio/src/pw_bridge.c`, built like the other C
+  bridges. Per-input processing, notches and feedback suppression come in
+  this node next.
+- **Target:** quantum 128 frames (2.7 ms), so microphone to PA stays
+  under 10 ms including the interface.
+
+`ci/audio-graph.sh` (`arm64-audio-graph`) runs the node in a PipeWire
+graph with no devices and no session manager, at quantum 128, while
+`stephania-ci-encode` keeps every core busy with 1080p x264. A probe player
+feeds a noise "mic" and a two-tone "HDMI"; a probe recorder takes the
+sources and the node outputs in the same cycle. It passes when, sample by
+sample over the steady window, PA = mic (no HDMI) and Program = mic +
+HDMI at lag 0 (the node adds no latency), and the node reports no missed
+cycle and no cycle that finished more than one period after the driver
+woke up. The data threads are SCHED_FIFO within RLIMIT_RTPRIO, as
+`LimitRTPRIO=` gives the service on the device. Virtual machines without
+dedicated CPUs (Docker Desktop, for example) can stall real-time threads
+for tens of milliseconds; their timing results say nothing about the Pi.
+
+Not covered by CI: the interface's own buffering and real USB clock drift
+(the Pi 5 hardware runner), and acoustic feedback in a room.
+
 ## Needs hardware (docs/QUALIFICATION.md Q-AV)
 Real USB clock drift between two devices over 3 h, hotplug timing, CPU on
 the Pi 5, and level calibration of the actual HDMI source and microphone.

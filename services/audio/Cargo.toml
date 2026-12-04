@@ -1,0 +1,26 @@
+[package]
+name = "stephania-audio"
+version = "0.1.0"
+edition = "2021"
+description = "Venue audio engine for Stephania: PipeWire filter node feeding PA, monitor and Program buses"
+license = "MIT"
+
+[features]
+default = ["pipewire"]
+# The PipeWire bridge (src/pw_bridge.c) needs libpipewire-0.3-dev at build
+# time. Without it only the pure-Rust routing library builds and tests.
+pipewire = []
+
+[dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "stephania-audio"
+path = "src/main.rs"
+required-features = ["pipewire"]
+
+# Test signal player/recorder for ci/audio-graph.sh; not installed on the device.
+[[bin]]
+name = "stephania-audio-probe"
+path = "src/bin/stephania-audio-probe.rs"
+required-features = ["pipewire"]

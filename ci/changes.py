@@ -45,6 +45,8 @@ RULES = [
     # Phone media
     ("src/h264_decode.rs", ["rust", "phone"]), ("src/phone_ingest.rs", ["rust", "phone"]),
     ("services/phone/*", ["rust", "phone"]), ("tests/phone/*", ["phone"]),
+    # Venue audio node (PipeWire): its job runs with the media jobs.
+    ("services/audio/*", ["rust", "media"]),
     # Provisioning, BLE, Wi-Fi, LAN trust
     ("src/provisioning*", ["rust", "provisioning", "mobile", "ble", "wifi", "lan"]), ("src/bin/stephania-provision.rs", ["rust", "provisioning", "mobile", "ble", "wifi", "lan"]),
     ("src/led.rs", ["rust", "provisioning", "mobile", "ble"]), ("src/nm*.rs", ["rust", "wifi"]), ("tests/wifi/*", ["wifi"]),
@@ -105,6 +107,8 @@ def self_test():
     assert r["ble"] and r["wifi"] and r["mobile"] and not r["media"]
     r = select(["services/phone/src/main.rs"], "pull_request")
     assert r["phone"] and r["rust"] and not r["os"]
+    r = select(["services/audio/src/routing.rs"], "pull_request")
+    assert r["media"] and r["rust"] and not r["control"]
     r = select(["os/image/build.sh"], "pull_request")
     assert r["os"] and not r["rust"]
     r = select(["src/brand_new_module.rs"], "pull_request")

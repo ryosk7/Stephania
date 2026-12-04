@@ -2422,6 +2422,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stephania-audio"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "stephania-ble"
 version = "0.1.0"
 dependencies = [
