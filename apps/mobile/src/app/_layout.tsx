@@ -7,6 +7,7 @@ import {Stack} from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import {StatusBar} from 'expo-status-bar';
 import {useEffect, useState} from 'react';
+import {ApprovalSheet} from '@/features/approvals';
 import {refreshUrlsOverBluetooth} from '@/features/setup';
 import {setUrlRefresher} from '@/shared/device';
 import {markSplashGone, restoreAppearance, useAppFonts, useColor} from '@/shared/ui';
@@ -50,6 +51,8 @@ export default function Layout() {
           <Stack.Screen name="storybook" />
         </Stack.Protected>
       </Stack>
+      {/* Requests from computers (stephctl), over any screen. */}
+      {!storybook && <ApprovalSheet />}
     </>
   );
 }

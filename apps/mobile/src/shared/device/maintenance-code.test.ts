@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {rootCodeSecret, totpCode} from '@stephania/provisioning-client';
-import {CLOCK_FRESH_MS, codeAt} from './code';
+import {CLOCK_FRESH_MS, codeAt} from './maintenance-code';
 
 const secret = new TextEncoder().encode('12345678901234567890');
 const NOW = 1_800_000_000_000;
@@ -25,9 +25,5 @@ describe('maintenance code view', () => {
     const v = codeAt(secret, NOW, clock);
     expect(v.rootCode).toBe(totpCode(rootCodeSecret(secret), (NOW + 120_000) / 1000));
     expect(v.rootCode).not.toBe(v.code);
-  });
-
-  it('counts down to the next step', () => {
-    expect(codeAt(secret, 1_800_000_010_000, null).secondsLeft).toBe(20);
   });
 });

@@ -8,3 +8,4 @@ export {useDeviceClient, type DeviceHandle} from './use-device-client';
 export {DeviceGate} from './device-gate';
 export {broadcastState, elapsedSince} from './status';
 export {useOnAirTime} from './use-on-air-time';
+export {CLOCK_FRESH_MS, codeAt} from './maintenance-code';
