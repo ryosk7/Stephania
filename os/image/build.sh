@@ -152,7 +152,11 @@ for slot in a b; do
   {
     if [ "$variant" = pi ]; then
       printf '# Stephania boot slot %s (Raspberry Pi 5)\n[all]\narm_64bit=1\nkernel=vmlinuz\ninitramfs initrd.img followkernel\nenable_uart=1\n' "$upper"
-      cmd="console=serial0,115200 console=tty1 $cmd rootwait"
+      # panic=10: a kernel panic, or initramfs-tools failing to find or
+      # mount the root (it reboots instead of dropping to a shell), restarts
+      # the board after 10 s. Before systemd arms the watchdog nothing else
+      # would, and a reset during a trial returns to the committed slot.
+      cmd="console=serial0,115200 console=tty1 $cmd rootwait panic=10"
     fi
     cat "$repo/os/firmware/config.txt.fragment"
   } >"$boot_dir/config.txt"

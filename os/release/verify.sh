@@ -55,7 +55,9 @@ grep -qx 'filename=hook' "$w/bundle/manifest.raucm" && grep -qE '^hooks=install;
 for slot in a b; do
   upper=$(echo "$slot" | tr a-z A-Z)
   cmd=$(mtype -i "$w/bundle/boot-$slot.vfat" ::/cmdline.txt) || fail "bundle boot-$slot.vfat"
-  for want in "root=PARTLABEL=rootfs-$slot" "rauc.slot=$upper"; do
+  # panic=10: a trial that panics before systemd arms the watchdog still
+  # resets back to the committed slot (os/image/build.sh).
+  for want in "root=PARTLABEL=rootfs-$slot" "rauc.slot=$upper" "panic=10"; do
     case " $cmd " in *" $want "*) ;; *) fail "bundle boot-$slot.vfat cmdline lacks $want: $cmd" ;; esac
   done
 done

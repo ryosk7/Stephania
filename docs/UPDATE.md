@@ -84,6 +84,11 @@ refuses to bundle boot images that do not name their slot, and
    confirmed 10 min after boot; the hardware watchdog
    (`dtparam=watchdog=on`, `os/systemd/10-stephania-watchdog.conf`) turns a
    hung system into a reset, i.e. a normal boot onto the committed slot.
+   systemd arms the watchdog only once it runs, so the kernel command line
+   carries `panic=10`: a kernel panic, or an initramfs that cannot mount
+   the root, resets the board after 10 s instead of hanging. Before v0.2.11
+   a trial that failed that early hung until power was cycled (and a Pi 5
+   then waits in standby, red LED, until its power button is pressed).
 
 `set-state X good` commits only while actually booted from X, so nothing
 but a confirmed trial can change the permanent selection. RAUC's own D-Bus

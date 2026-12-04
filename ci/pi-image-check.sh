@@ -20,7 +20,7 @@ for slot in a b; do
     echo "$cfg" | grep -qx "$l" || fail "boot-$slot config.txt lacks '$l'"
   done
   cmd=$(mtype -i "$d/boot-$slot.vfat" ::/cmdline.txt)
-  echo "$cmd" | grep -q "root=PARTLABEL=rootfs-$slot " && echo "$cmd" | grep -q "rauc.slot=$upper" && echo "$cmd" | grep -q rootwait \
+  echo "$cmd" | grep -q "root=PARTLABEL=rootfs-$slot " && echo "$cmd" | grep -q "rauc.slot=$upper" && echo "$cmd" | grep -q rootwait && echo " $cmd " | grep -q " panic=10 " \
     || fail "boot-$slot cmdline: $cmd"
 done
 echo "PASS both boot slots carry kernel, initramfs, Pi 5 DTB, overlays, config.txt and their own cmdline"
