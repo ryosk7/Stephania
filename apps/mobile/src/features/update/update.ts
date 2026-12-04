@@ -15,6 +15,8 @@ export type UpdateView = {
   progress?: number | null;
   /** What the button does now; null while something runs. */
   action: UpdateAction | null;
+  /** What the device recorded when the new version did not start. */
+  log?: string[];
 };
 
 const ACTIVE = new Set<SystemUpdate['state']>(['checking', 'downloading', 'installing', 'rebooting']);
@@ -51,6 +53,9 @@ export function updateView(u: SystemUpdate): UpdateView {
     case 'rebooting':
       return {installed, title: `Restarting with ${to}`, detail: 'The device is back in about a minute.', progress: null, action: null};
     case 'failed':
+      // A log means the new version was installed and tried (docs/UPDATE.md
+      // "When a trial fails"); the device is back on the version it had.
+      if (u.log) return {installed, title: 'The new version did not start', detail: u.message ?? 'No reason was given.', action: CHECK, log: u.log};
       return {installed, title: 'The update did not finish', detail: u.message ?? 'No reason was given.', action: CHECK};
   }
 }

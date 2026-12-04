@@ -14,16 +14,20 @@ class SystemUpdate
   # than that was left by a run that did not finish (power loss, crash).
   STALE_AFTER = 3900
 
-  def initialize(dir:, version_file:, systemctl:)
+  # report_dir: where stephania-bootctl keeps why the last update trial
+  # failed (last-trial.json, docs/UPDATE.md "When a trial fails").
+  def initialize(dir:, version_file:, systemctl:, report_dir: nil)
     @dir = dir
     @version_file = version_file
     @systemctl = systemctl
+    @report_dir = report_dir
   end
 
   def self.from_env(env = ENV)
     new(dir: env.fetch("STEPHANIA_UPDATE_FETCH_DIR", "/var/lib/stephania/update-fetch"),
       version_file: env.fetch("STEPHANIA_VERSION_FILE", "/etc/stephania-version"),
-      systemctl: env.fetch("STEPHANIA_SYSTEMCTL", "systemctl"))
+      systemctl: env.fetch("STEPHANIA_SYSTEMCTL", "systemctl"),
+      report_dir: env.fetch("STEPHANIA_TRIAL_REPORT_DIR", "/var/lib/stephania/update-report"))
   end
 
   def current_version
@@ -32,7 +36,7 @@ class SystemUpdate
     nil
   end
 
-  # {state, current, latest, size, downloaded, message, at}. state is one of
+  # {state, current, latest, size, downloaded, message, log, at}. state is one of
   # idle, checking, up_to_date, available, downloading, installing,
   # rebooting, failed.
   def status(now: Time.now.to_i)
@@ -48,6 +52,16 @@ class SystemUpdate
     latest = raw["latest"].is_a?(String) && !raw["latest"].empty? ? raw["latest"] : nil
     # Installed since the last check (the device rebooted into it).
     state = "up_to_date" if latest && latest == current && %w[available rebooting failed].include?(state)
+    # The trial of the update this state is about was rejected: say why,
+    # instead of "rebooting" until the state goes stale.
+    log = nil
+    trial = read_trial_report
+    if trial && state != "up_to_date" && at && trial[:at] >= at
+      state = "failed"
+      version = trial[:version] || latest
+      message = "#{version ? "Version #{version}" : "The new version"}: #{trial[:reason]}"
+      log = trial[:log]
+    end
     {
       state: state,
       current: current,
@@ -55,6 +69,7 @@ class SystemUpdate
       size: raw["size"].is_a?(Integer) ? raw["size"] : nil,
       downloaded: state == "downloading" ? part_size : nil,
       message: message,
+      log: log,
       at: at
     }
   end
@@ -75,6 +90,21 @@ class SystemUpdate
     value.is_a?(Hash) ? value : {}
   rescue SystemCallError, JSON::ParserError
     {}
+  end
+
+  # {at, reason, version, log} from last-trial.json, or nil. Written by
+  # root; only its shape is trusted here, and the strings are cut short.
+  def read_trial_report
+    return nil unless @report_dir
+
+    raw = JSON.parse(File.read(File.join(@report_dir, "last-trial.json"), 65_536))
+    return nil unless raw.is_a?(Hash) && raw["at"].is_a?(Integer) && raw["reason"].is_a?(String) && !raw["reason"].empty?
+
+    version = raw["version"].is_a?(String) && !raw["version"].empty? ? raw["version"][0, 64] : nil
+    log = raw["log"].is_a?(Array) ? raw["log"].grep(String).first(100).map { |l| l[0, 300] } : []
+    {at: raw["at"], reason: raw["reason"][0, 300], version: version, log: log}
+  rescue SystemCallError, JSON::ParserError
+    nil
   end
 
   def part_size

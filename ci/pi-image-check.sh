@@ -16,7 +16,7 @@ for slot in a b; do
   n=$(mdir -b -i "$d/boot-$slot.vfat" ::/overlays | grep -c '\.dtbo$' || true)
   [ "$n" -gt 0 ] || fail "boot-$slot overlays directory is empty"
   cfg=$(mtype -i "$d/boot-$slot.vfat" ::/config.txt)
-  for l in arm_64bit=1 kernel=vmlinuz 'initramfs initrd.img followkernel' dtparam=watchdog=on; do
+  for l in arm_64bit=1 kernel=vmlinuz 'initramfs initrd.img followkernel' dtparam=watchdog=on dtoverlay=ramoops-pi5; do
     echo "$cfg" | grep -qx "$l" || fail "boot-$slot config.txt lacks '$l'"
   done
   cmd=$(mtype -i "$d/boot-$slot.vfat" ::/cmdline.txt)
@@ -46,6 +46,8 @@ r="$d/rootfs"
 awk -F'\t' '$1 == "systemd-timesyncd" {found=1} END {exit !found}' "$d/dpkg.tsv" || fail "systemd-timesyncd not installed"
 ls "$r/etc/systemd/system/"*.wants/systemd-timesyncd.service >/dev/null 2>&1 || fail "systemd-timesyncd not enabled"
 echo "PASS stephania-ble and systemd-timesyncd installed and enabled"
+ls "$r/etc/systemd/system/sysinit.target.wants/stephania-trial-log.service" >/dev/null 2>&1 || fail "stephania-trial-log not enabled"
+echo "PASS an update trial keeps its log on the data partition (stephania-trial-log enabled)"
 # A new address re-runs stephania-pki at once (enrollment address URLs).
 dsp="$r/etc/NetworkManager/dispatcher.d/50-stephania-pki"
 [ -x "$dsp" ] && [ "$(stat -c '%u %a' "$dsp")" = "0 755" ] || fail "NetworkManager dispatcher script for stephania-pki missing or not root-owned 0755"

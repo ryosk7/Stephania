@@ -113,7 +113,7 @@ sed -i 's#^ExecStart=/usr/bin/bundle#ExecStart=/usr/local/bin/bundle#' "$r/etc/s
 [ -x "$r/usr/local/bin/bundle" ] || sed -i 's#^ExecStart=/usr/local/bin/bundle#ExecStart=/usr/bin/bundle#' "$r/etc/systemd/system/stephania-control.service"
 
 in_root systemctl enable stephania-hostname.service avahi-daemon.service stephania-firstboot.service stephania.service stephania-control.service stephania-provision.service \
-  stephania-phone.service stephania-pki.timer stephania-update-confirm.service stephania-data-restore.service stephania-update-deadline.timer \
+  stephania-phone.service stephania-pki.timer stephania-update-confirm.service stephania-data-restore.service stephania-update-deadline.timer stephania-trial-log.service \
   stephania-maint.service stephania-factory-reset.service nftables.service stephania-ble.service systemd-timesyncd.service stephania-time-sync.service \
   stephania-qemu-smoke.service
 # Initramfs must mount a SquashFS root from virtio or SD.

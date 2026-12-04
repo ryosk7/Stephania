@@ -1,0 +1,23 @@
+[Unit]
+Description=Stephania keep the log of an update trial boot on the data partition
+# docs/UPDATE.md "When a trial fails": during a tryboot trial, stream the
+# journal (from the start of this boot) to the data partition, so a trial
+# that hangs or crashes later still leaves its log. stephania-bootctl puts
+# its tail in the trial report. Other boots leave the last trial's log as
+# it is.
+DefaultDependencies=no
+RequiresMountsFor=/data /var/lib/stephania
+After=local-fs.target systemd-journald.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Environment=STEPHANIA_AUTOBOOT=/boot/selector/autoboot.txt
+Environment=STEPHANIA_BOOT_STATE=/data/stephania/update/bootctl.json
+Environment=STEPHANIA_BOOT_SLOTS=A=2,B=3
+ExecCondition=/usr/local/bin/stephania-bootctl is-trial
+# At most 4 MiB; ext4 commits it to the card every 5 s.
+ExecStart=/bin/sh -c 'install -d -m 0755 /var/lib/stephania/update-report && exec journalctl -b -f --no-tail --no-hostname -o short-monotonic | head -c 4194304 >/var/lib/stephania/update-report/trial.log'
+
+[Install]
+WantedBy=sysinit.target

@@ -27,6 +27,9 @@ echo "using $(command -v rauc): $(rauc --version)"
 mkdir -p "$w/dt" "$w/data" "$w/selector" "$w/mnt" "$w/rauc-data"
 # Where the bundle hook aims the next reboot (the RAUC service inherits it).
 export STEPHANIA_REBOOT_PARAM=$w/reboot-param
+# Why a rejected trial failed (docs/UPDATE.md "When a trial fails").
+export STEPHANIA_TRIAL_REPORT_DIR=$w/report STEPHANIA_PSTORE_DIRS=$w/pstore
+report_field() { python3 -I -c 'import json, sys; v = json.load(open(sys.argv[1])).get(sys.argv[2]); print("\n".join(v) if isinstance(v, list) else ("" if v is None else v))' "$STEPHANIA_TRIAL_REPORT_DIR/last-trial.json" "$1"; }
 for s in boot-a boot-b rootfs-a rootfs-b; do
   truncate -s 64M "$w/$s.img"
   loops+=("$(losetup --find --show "$w/$s.img")")
@@ -235,9 +238,13 @@ boot_cmdline_ok a 3.0.0 || fail "boot-a does not boot rootfs-a as slot A"
 pass "boot-a received the A boot image; the data snapshot is private (0700/0600)"
 kill "${pids[-1]}"; wait "${pids[-1]}" 2>/dev/null || true; rm -f "$w/engine.sock"  # engine broken in v3
 firmware_boot tryboot
+"$bootctl" is-trial || fail "is-trial false on the trial boot"
 migrate_to 4
 "$bootctl" confirm >>"$w/confirm.log" 2>&1 && fail "unhealthy trial confirmed"
+[ "$(report_field version)" = 3.0.0 ] && report_field reason | grep -q "failed its checks" || fail "unhealthy trial report: $(cat "$STEPHANIA_TRIAL_REPORT_DIR/last-trial.json" 2>&1)"
+pass "an unhealthy trial reports why it failed and its version"
 firmware_boot normal
+! "$bootctl" is-trial || fail "is-trial true on a normal boot"
 [ "$(db_version)" = 3 ] || fail "data not restored after rollback: $(db_version)"
 [ "$(sqlite3 "$STEPHANIA_CONTROL_DB" "select count(*) from scenes where id='from-v4'")" = 0 ] || fail "trial writes survived"
 [ "$("$bootctl" get-current)" = B ] && [ "$(committed)" = 3 ] || fail "rollback after failed health"
@@ -250,9 +257,18 @@ sleep 0.5
 rauc install "$w/v3.raucb" >>"$w/install.log" 2>&1 || fail "reinstall v3"
 firmware_boot tryboot
 migrate_to 4
+# What the trial left: its streamed log, and a panic's kernel log in pstore.
+mkdir -p "$STEPHANIA_TRIAL_REPORT_DIR" "$w/pstore"
+printf 'stephania.service: Main process exited, status=1/FAILURE\n' >"$STEPHANIA_TRIAL_REPORT_DIR/trial.log"
+printf 'Kernel panic - not syncing: VFS: Unable to mount root fs\n' >"$w/pstore/dmesg-ramoops-0"
 firmware_boot normal   # trial crashed / watchdog / power loss before confirmation
 [ "$(db_version)" = 3 ] || fail "data not restored after crashed trial"
 "$bootctl" confirm >>"$w/confirm.log" 2>&1 || fail "confirm after crashed trial"
+report_field reason | grep -q "did not finish starting" && report_field log | grep -q "Kernel panic - not syncing" \
+  && report_field log | grep -q "stephania.service: Main process exited" || fail "crashed trial report: $(cat "$STEPHANIA_TRIAL_REPORT_DIR/last-trial.json" 2>&1)"
+[ "$(stat -c %a "$STEPHANIA_TRIAL_REPORT_DIR/last-trial.json")" = 644 ] || fail "trial report not readable by the control plane"
+pass "a crashed trial is reported from the committed slot, with the panic (pstore) and the trial's log"
+rm -rf "$w/pstore"
 sqlite3 "$STEPHANIA_CONTROL_DB" "insert into scenes values('after-rollback')"
 firmware_boot normal
 [ "$(sqlite3 "$STEPHANIA_CONTROL_DB" "select count(*) from scenes where id='after-rollback'")" = 1 ] || fail "second restore clobbered newer data"
@@ -262,8 +278,9 @@ pass "crashed trial falls back to B by firmware rule, marked bad, data restored 
 rauc install "$w/v3.raucb" >>"$w/install.log" 2>&1 || fail "install v3 (deadline)"
 firmware_boot tryboot
 "$bootctl" deadline >>"$w/confirm.log" 2>&1 || fail "deadline"
+report_field reason | grep -q "not confirmed healthy within 10 minutes" || fail "deadline report: $(cat "$STEPHANIA_TRIAL_REPORT_DIR/last-trial.json" 2>&1)"
 firmware_boot normal
 [ "$("$bootctl" get-current)" = B ] && [ "$("$bootctl" get-state A)" = bad ] || fail "deadline rollback"
-pass "unconfirmed trial rejected at the deadline"
+pass "unconfirmed trial rejected at the deadline, and reported as such"
 rauc status --detailed >>"$w/rauc.log" 2>&1 || true
 echo "A/B update e2e: all checks passed"
